@@ -487,6 +487,18 @@ function Today({ ctx, onGo }: { ctx: Ctx; onGo?: (t: AgentTab) => void }) {
   // Bars cool off from the last one-on-one touch; group emails and mailouts don't warm them back up.
   const personalBy = useMemo(() => touchCounts(data.touches.filter((t) => !t.is_group)), [data.touches])
   const lastOf = (c: Contact) => data.touches.filter((t) => t.contact_id === c.id).sort((a, b) => a.occurred_on.localeCompare(b.occurred_on)).at(-1)
+  // Under a card's Last line: their spouse's own last touch, worked out the same way. Display only; it never
+  // counts as touching this person. Nothing shows when there's no linked spouse or the spouse has no touches.
+  const spouseLine = (c: Contact) => {
+    const s = c.partner_id ? byId.get(c.partner_id) : undefined
+    const t = s && lastOf(s)
+    return s && t ? `Last to ${s.first_name || fullName(s)}: ${touchLabel(t).toLowerCase()}, ${fmt(t.occurred_on)}` : null
+  }
+  const lastLines = (c: Contact) => {
+    const why = whyLine(c, lastOf(c))
+    const sp = why.startsWith('Last:') ? spouseLine(c) : null
+    return <><p className="why">{why}</p>{sp && <p className="why spouse">{sp}</p>}</>
+  }
   const g = goalState(ctx)
 
   // Which goals are met right now: all caught up, weekly, daily, Card a Day.
@@ -685,7 +697,7 @@ function Today({ ctx, onGo }: { ctx: Ctx; onGo?: (t: AgentTab) => void }) {
                   </div>
                   {bdOf(c) ? bdBadge(c, bdOf(c)!) : isFu(c) && <span className="fubadge"><IBell size={14} /> Follow-up</span>}
                   <h3 className="pc-name"><button className="namebtn" onClick={() => setViewFor(c)} aria-label={`See ${fullName(c)}'s details and history`}>{fullName(c)}</button></h3>
-                  {bdOf(c) ? <p className="why funote">{bdWhy(c, bdOf(c)!)}</p> : isFu(c) && c.follow_up_note ? <p className="why funote">{c.follow_up_note}</p> : <p className="why">{whyLine(c, lastOf(c))}</p>}
+                  {bdOf(c) ? <p className="why funote">{bdWhy(c, bdOf(c)!)}</p> : isFu(c) && c.follow_up_note ? <p className="why funote">{c.follow_up_note}</p> : lastLines(c)}
                 </div>
                 <div className="pc-bot">
                   {readOnly ? (
@@ -731,7 +743,7 @@ function Today({ ctx, onGo }: { ctx: Ctx; onGo?: (t: AgentTab) => void }) {
                 <div className="head">
                   <div style={{ minWidth: 0 }}>
                     <h3><button className="namebtn" onClick={() => setViewFor(c)} aria-label={`See ${fullName(c)}'s details and history`}>{fullName(c)}</button> <span className={`ttag ${c.tier === 'U' ? 'q' : ''}`} title={TIER_NAMES[c.tier]}>{c.tier === 'U' ? '?' : c.tier === 'A' ? 'A' : 'B'}</span></h3>
-                    <p className="why">{bdOf(c) ? bdWhy(c, bdOf(c)!) : whyLine(c, lastOf(c))}</p>
+                    {bdOf(c) ? <p className="why">{bdWhy(c, bdOf(c)!)}</p> : lastLines(c)}
                   </div>
                   <div className="sig">
                     <Signal bars={signal(c, personalBy, agent.tier_days)} plain />
