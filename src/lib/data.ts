@@ -5,7 +5,7 @@ import type { BirthdayPlan, Brokerage, Card, Contact, Occasion, Profile, Tally, 
 import { OCCASION_META, cardWithin12Months, fullName, newDatePlans } from './model'
 import type { CheckItem, Existing, MatchField, MatchPlan } from './importer'
 import { compareRow } from './importer'
-import { exec, flush, getCached, isNetworkError, isOnline, pendingCount, setCached, subscribe, uuid, type AgentData } from './offline'
+import { exec, flush, getCached, isNetworkError, isOnline, pendingCount, setCached, subscribe, uuid, type AgentData, type SpouseEcho } from './offline'
 export type { AgentData } from './offline'
 
 const PROFILE_COLS = 'id, brokerage_id, full_name, email, role, coach_id, tier_days, daily_goal, weekly_goal, card_rule, plan'
@@ -76,7 +76,9 @@ export async function loadAgentData(agentIds: string[]): Promise<AgentData> {
     fetchAll<Card>((a, b) => supabase.from('cards').select('*').in('agent_id', agentIds).gte('sent_on', since).order('sent_on').range(a, b)),
     fetchAll<Tally>((a, b) => supabase.from('tallies').select('agent_id, month, kind, count').in('agent_id', agentIds).in('month', [...new Set([ymd(monthStart()), ymd(weekStart())])]).range(a, b)),
   ])
-  return { contacts, touches, cards, tallies }
+  // Spouse History entries: a missing table (0024 not run yet) just means none.
+  const echoes = await fetchAll<SpouseEcho>((a, b) => supabase.from('spouse_echoes').select('id, contact_id, touch_id, kind, occurred_on').in('agent_id', agentIds).gte('occurred_on', since).order('occurred_on').range(a, b)).catch(() => [] as SpouseEcho[])
+  return { contacts, touches, cards, tallies, echoes }
 }
 
 /** Everything ever logged with one person (the app only keeps the last year or so on the phone). */
@@ -134,18 +136,20 @@ export function useAgentData(agentIds: string[]) {
   }, [reload])
   // Two spheres, kept apart: everything client-side only ever sees clients and their touches.
   const split = useMemo(() => (data ? splitSpheres(data) : null), [data])
-  return { data: split?.client ?? null, recruits: split?.recruit ?? null, error, reload }
+  return { data: split?.client ?? null, recruits: split?.recruit ?? null, leads: split?.lead ?? null, error, reload }
 }
 
-/** Recruits and their touches, kept out of every client list, queue and count. */
+/** Recruits and leads, and their touches, kept out of every client list, queue and count. */
 export interface RecruitData { contacts: Contact[]; touches: Touch[] }
-export function splitSpheres(d: AgentData): { client: AgentData; recruit: RecruitData } {
-  const rec = d.contacts.filter((c) => c.sphere === 'recruit')
-  if (!rec.length) return { client: d, recruit: { contacts: [], touches: [] } }
-  const ids = new Set(rec.map((c) => c.id))
+export function splitSpheres(d: AgentData): { client: AgentData; recruit: RecruitData; lead: RecruitData } {
+  const rec = d.contacts.filter((c) => c.sphere === 'recruit'), led = d.contacts.filter((c) => c.sphere === 'lead')
+  if (!rec.length && !led.length) return { client: d, recruit: { contacts: [], touches: [] }, lead: { contacts: [], touches: [] } }
+  const recIds = new Set(rec.map((c) => c.id)), leadIds = new Set(led.map((c) => c.id))
+  const other = (t: Touch) => !!t.contact_id && (recIds.has(t.contact_id) || leadIds.has(t.contact_id))
   return {
-    client: { ...d, contacts: d.contacts.filter((c) => c.sphere !== 'recruit'), touches: d.touches.filter((t) => !t.contact_id || !ids.has(t.contact_id)) },
-    recruit: { contacts: rec, touches: d.touches.filter((t) => t.contact_id && ids.has(t.contact_id)) },
+    client: { ...d, contacts: d.contacts.filter((c) => c.sphere !== 'recruit' && c.sphere !== 'lead'), touches: d.touches.filter((t) => !other(t)) },
+    recruit: { contacts: rec, touches: d.touches.filter((t) => t.contact_id && recIds.has(t.contact_id)) },
+    lead: { contacts: led, touches: d.touches.filter((t) => t.contact_id && leadIds.has(t.contact_id)) },
   }
 }
 
@@ -386,6 +390,14 @@ export async function keepNewPeople(ids: string[], tier: 'A' | 'B') {
   for (let i = 0; i < ids.length; i += 200) {
     const r = await supabase.from('contacts').update({ tier, import_batch_id: null, updated_at: new Date().toISOString() }).in('id', ids.slice(i, i + 200))
     if (r.error) throw new Error(importErr(r.error.message))
+  }
+}
+/** Keep as lead: a New person from an entry goes to Leads (off Today, out of goals and tag counts). Dec 3, 2026. */
+export async function keepNewPeopleAsLeads(ids: string[]) {
+  needOnline()
+  for (let i = 0; i < ids.length; i += 200) {
+    const r = await supabase.from('contacts').update({ sphere: 'lead', tier: 'U', import_batch_id: null, updated_at: new Date().toISOString() }).in('id', ids.slice(i, i + 200)).not('import_batch_id', 'is', null)
+    if (r.error) throw new Error(leadErr(r.error.message))
   }
 }
 /** Remove: deletes a New person (junk or fake entry). Only ever called from the New people review list. */
@@ -688,4 +700,56 @@ export async function entryBatches(agentId: string) {
 export async function shareTodayQueue(me: Profile, day: string, ids: string[], queue: string[]) {
   if (!isOnline()) return
   await supabase.from('today_queues').upsert({ agent_id: me.id, day, ids, queue, updated_at: new Date().toISOString() })
+}
+
+// ---------- Leads: everyone you run into, kept apart from your Top 100 ----------
+const leadErr = (m: string) => (/sphere|contacts_sphere_check/.test(m) ? 'Leads need the 0024 SQL run in Supabase first.' : m)
+export type LeadInput = Pick<Contact, 'first_name' | 'last_name' | 'phone' | 'email' | 'source' | 'notes'>
+/** Add or change a lead. Leads never come up on Today and never count toward rocks. */
+export async function saveLead(me: Profile, input: LeadInput, id?: string) {
+  needOnline()
+  const r = id
+    ? await supabase.from('contacts').update({ ...input, updated_at: new Date().toISOString() }).eq('id', id).eq('sphere', 'lead')
+    : await supabase.from('contacts').insert({ id: uuid(), agent_id: me.id, brokerage_id: me.brokerage_id, sphere: 'lead', tier: 'U', added_on: ymd(today()), prior_touches: 0, last_touch_on: null, skip_until: null, ...input })
+  if (r.error) throw new Error(leadErr(r.error.message))
+}
+/** A lead joins My Sphere (Top 100) as "Needs a tag", so Today can pick them up. */
+export async function moveLeadToSphere(c: Contact) {
+  needOnline()
+  const r = await supabase.from('contacts').update({ sphere: 'client', tier: 'U', updated_at: new Date().toISOString() }).eq('id', c.id).eq('sphere', 'lead')
+  if (r.error) throw new Error(leadErr(r.error.message))
+}
+
+// ---------- Brokerage Hub (Office) ----------
+const officeErr = (m: string) => (/announcements|can_post_office/.test(m) ? 'The Office needs the 0024 SQL run in Supabase first.' : m)
+export type Announcement = { id: string; brokerage_id: string; author_id: string; body: string; created_at: string }
+/** Broker and coaches always post; anyone else only when the broker turns it on in Team. Same rule as the database. */
+export const canPostOffice = (me: Profile, b: Brokerage | null) => me.role === 'broker' || me.role === 'coach' || !!b?.settings?.office_posters?.includes(me.id)
+export async function loadAnnouncements(brokerageId: string): Promise<Announcement[]> {
+  const { data, error } = await supabase.from('announcements').select('id, brokerage_id, author_id, body, created_at').eq('brokerage_id', brokerageId).order('created_at', { ascending: false }).limit(100)
+  if (error) throw new Error(officeErr(error.message))
+  return (data ?? []) as Announcement[]
+}
+/** Posts it, then asks the server to push it to everyone else's phone (once). */
+export async function postAnnouncement(me: Profile, body: string) {
+  needOnline()
+  const row = { id: uuid(), brokerage_id: me.brokerage_id, author_id: me.id, body: body.trim() }
+  const { error } = await supabase.from('announcements').insert(row)
+  if (error) throw new Error(officeErr(error.message))
+  const token = (await supabase.auth.getSession()).data.session?.access_token
+  const r = await fetch('/api/announce', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ id: row.id }) }).catch(() => null)
+  const j = r ? ((await r.json().catch(() => ({}))) as { sent?: number }) : {}
+  return { id: row.id, sent: j.sent ?? null }
+}
+export async function deleteAnnouncement(id: string) {
+  needOnline()
+  const { error } = await supabase.from('announcements').delete().eq('id', id)
+  if (error) throw new Error(officeErr(error.message))
+}
+export type OfficeEventsResult = { configured: boolean; events: import('./office').OfficeEvent[]; fetched_at?: string; error?: string; setup?: string; stale?: string }
+export async function loadOfficeEvents(refresh = false): Promise<OfficeEventsResult> {
+  const token = (await supabase.auth.getSession()).data.session?.access_token
+  const r = await fetch(`/api/office-events${refresh ? '?refresh=1' : ''}`, { headers: { Authorization: `Bearer ${token}` } })
+  if (r.status === 401) throw new Error('Sign in again to see the office calendar.')
+  return (await r.json()) as OfficeEventsResult
 }

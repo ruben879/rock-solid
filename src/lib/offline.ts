@@ -7,14 +7,17 @@
  * - When the connection comes back, the outbox is sent in order and the data is reloaded from the server.
  */
 import { supabase } from '../supabase'
-import type { Card, Contact, Tally, Touch } from './model'
+import type { Card, Contact, Tally, Touch, TouchKind } from './model'
 
 export interface AgentData {
   contacts: Contact[]
   touches: Touch[]
   cards: Card[]
   tallies: Tally[]
+  /** "Text to spouse" entries for people's History (record only, never a touch). Empty until the 0024 SQL is run. */
+  echoes?: SpouseEcho[]
 }
+export interface SpouseEcho { id: string; contact_id: string; touch_id: string; kind: TouchKind; occurred_on: string }
 
 type Row = Record<string, unknown>
 export type Op =

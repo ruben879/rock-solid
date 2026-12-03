@@ -68,3 +68,15 @@ export const ITrophy = ({ size }: P) => (
 export const IBell = ({ size }: P) => (
   <svg {...base(size)}><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0" /></svg>
 )
+/** Leads: a wide net of people (a funnel). */
+export const ILeads = ({ size }: P) => (
+  <svg {...base(size)}><path d="M3 5h18l-7 8v6l-4 2v-8z" /></svg>
+)
+/** Office: the brokerage hub (a building). */
+export const IOffice = ({ size }: P) => (
+  <svg {...base(size)}><path d="M4 21V6l8-3 8 3v15M2 21h20M9 21v-4h6v4M8 9h.01M12 9h.01M16 9h.01M8 13h.01M12 13h.01M16 13h.01" /></svg>
+)
+/** A video meeting (Zoom or Google Meet). */
+export const IVideo = ({ size }: P) => (
+  <svg {...base(size)}><rect x="3" y="6" width="13" height="12" rx="2" /><path d="m16 10 5-3v10l-5-3" /></svg>
+)

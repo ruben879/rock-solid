@@ -21,12 +21,12 @@ export function todayAgent<P extends Profile>(p: P, todayContacts: Contact[]): P
   const fromPeople = todayContacts.length ? dailyFromPeople(todayContacts, p) : 0
   return auto && fromPeople ? { ...p, daily_goal: fromPeople, weekly_goal: fromPeople * 5 } : p
 }
-/** Today's people: My Sphere only, without New people still waiting from an entry import. Touches with recruits drop out too. */
+/** Today's people: My Sphere only (no recruits, no leads), without New people still waiting from an entry import. Their touches drop out too. */
 export function todaySphere(contacts: Contact[], touches: Touch[]) {
-  const recruits = new Set(contacts.filter((c) => c.sphere === 'recruit').map((c) => c.id))
+  const others = new Set(contacts.filter((c) => c.sphere === 'recruit' || c.sphere === 'lead').map((c) => c.id))
   return {
-    contacts: contacts.filter((c) => c.sphere !== 'recruit' && !c.import_batch_id),
-    touches: recruits.size ? touches.filter((t) => !t.contact_id || !recruits.has(t.contact_id)) : touches,
+    contacts: contacts.filter((c) => c.sphere !== 'recruit' && c.sphere !== 'lead' && !c.import_batch_id),
+    touches: others.size ? touches.filter((t) => !t.contact_id || !others.has(t.contact_id)) : touches,
   }
 }
 

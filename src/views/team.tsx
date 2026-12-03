@@ -175,7 +175,7 @@ export function TeamAdmin({ me, team, brokerage, onChange }: { me: Profile; team
       <div className="grp">Signed in ({team.length})</div>
       <div className="tblwrap">
         <table>
-          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Coach</th><th>Agents view</th></tr></thead>
+          <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Coach</th><th>Agents view</th><th>Posts to Office</th></tr></thead>
           <tbody>
             {team.map((p) => (
               <tr key={p.id}>
@@ -203,6 +203,19 @@ export function TeamAdmin({ me, team, brokerage, onChange }: { me: Profile; team
                         if (brokerage) act(() => api.saveBrokerageSettings(brokerage, { recruiters: next }), e.target.checked ? `${nameOf(p)} can use the Agents view.` : `Agents view turned off for ${nameOf(p)}.`)
                       }} />
                     {p.role === 'broker' ? 'Always' : 'On'}
+                  </label>
+                </td>
+                <td>
+                  {/* Office announcements: the broker and coaches always; admin (like Sarah) when the broker turns it on. */}
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
+                    <input type="checkbox" style={{ width: 20, height: 20 }} aria-label={`${nameOf(p)} can post to Office`} disabled={p.role !== 'agent' || !brokerage}
+                      checked={p.role !== 'agent' || !!brokerage?.settings?.office_posters?.includes(p.id)}
+                      onChange={(e) => {
+                        const cur = brokerage?.settings?.office_posters ?? []
+                        const next = e.target.checked ? [...new Set([...cur, p.id])] : cur.filter((x) => x !== p.id)
+                        if (brokerage) act(() => api.saveBrokerageSettings(brokerage, { office_posters: next }), e.target.checked ? `${nameOf(p)} can post to Office.` : `${nameOf(p)} can no longer post to Office.`)
+                      }} />
+                    {p.role !== 'agent' ? 'Always' : 'On'}
                   </label>
                 </td>
               </tr>

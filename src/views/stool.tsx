@@ -72,7 +72,7 @@ function stamp(v: Saved): Saved {
   return { ...v, created }
 }
 function loadSaved(agentId: string): Saved {
-  return stamp(store.get<Saved | null>(keyOf(agentId), null) ?? { legs: [fromPreset('Farming', 'Ransom'), fromPreset('Social media', 'Socials')], counts: {}, log: [] })
+  return stamp(store.get<Saved | null>(keyOf(agentId), null) ?? { legs: [fromPreset('Farming', 'Farming'), fromPreset('Social media', 'Socials')], counts: {}, log: [] })
 }
 
 /** Sphere, from what's already logged in Rock Solid. */

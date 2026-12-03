@@ -93,7 +93,7 @@ export default async function handler(req: Req, res: Res) {
     if (cErr) throw new Error(cErr.message)
     const byAgent = new Map<string, Contact[]>()
     // Recruits live in the broker's Recruiting views only; their dates stay out of client reminders.
-    for (const c of ((contacts ?? []) as (Contact & { sphere?: string })[]).filter((x) => x.sphere !== 'recruit')) {
+    for (const c of ((contacts ?? []) as (Contact & { sphere?: string })[]).filter((x) => x.sphere !== 'recruit' && x.sphere !== 'lead')) {
       if (!byAgent.has(c.agent_id)) byAgent.set(c.agent_id, [])
       byAgent.get(c.agent_id)!.push(c)
     }

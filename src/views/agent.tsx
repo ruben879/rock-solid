@@ -3,6 +3,7 @@ import * as api from '../lib/data'
 import { addDays, daysBetween, fmt, monthStart, parse, today, weekStart, ymd } from '../lib/dates'
 import type { BdayEntry, BirthdayPlan, Occasion, Brokerage, Card, Contact, Heat, Profile, Tier, Touch, TouchKind } from '../lib/model'
 import { doneOnToday, newDayIds } from '../lib/todayQueue'
+import type { SpouseEcho } from '../lib/offline'
 import {
   HEAT_NAME, KIND_LABEL, TIERS, TIER_NAMES, cardCoverage, cardWithin12Months, rotation, shuffled, dailyFromPeople, dailyForPeople, fullName, heat, score, signal, suggestKind, telOf, tierDays, touchCounts,
   planNumbers, canRecruit, coupleName, birthdaysToday, entryStillValid, SKIP_CARD_NOTE, planOf, NEW_DATE_PLAN, newDatePlans, yearsOn, OCCASION_META, OCCASION_LIST, hasYear, NO_YEAR,
@@ -81,7 +82,7 @@ export function AgentWorkspace(props: { me: Profile; agent: Profile; brokerage: 
     <>
       {props.tab === 'week' && (canRec && sToday === 'recruit'
         ? <><SphereSwitch value={sToday} onChange={setSToday} counts={counts} badge /><RecruitToday rc={rc} onBoard={() => { setSPeople('recruit'); props.onGo?.('db') }} /></>
-        : <>{canRec && <SphereSwitch value={sToday} onChange={setSToday} counts={counts} badge />}<Today ctx={{ ...ctx, data: todayData ?? data }} onGo={props.onGo} /></>)}
+        : <>{canRec && <SphereSwitch value={sToday} onChange={setSToday} counts={counts} badge />}<Today ctx={{ ...ctx, data: todayData ?? data }} onGo={props.onGo} onProfileChange={props.onProfileChange} /></>)}
       {props.tab === 'cards' && (props.readOnly
         ? <CardADay ctx={ctx} onProfileChange={props.onProfileChange} />
         : <Together me={props.me} cad={cadInfo(data.cards)}
@@ -259,6 +260,8 @@ function goalState(ctx: Ctx) {
   }
 }
 
+const dayOfRow = (r: { t: Touch } | { e: SpouseEcho }) => ('t' in r ? r.t.occurred_on : r.e.occurred_on)
+
 /** "Group email" for email blasts, "Group mailout" for mailed newsletters, otherwise the plain type. */
 function touchLabel(t: { kind: TouchKind; is_group?: boolean }) {
   if (!t.is_group) return KIND_LABEL[t.kind]
@@ -323,7 +326,7 @@ function GapSheet({ have, need, today: now, atPlan, onClose, onAdd, onGoals }: {
   )
 }
 
-function Today({ ctx, onGo }: { ctx: Ctx; onGo?: (t: AgentTab) => void }) {
+function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) => void; onProfileChange?: () => void }) {
   const { data, agent, readOnly } = ctx
   const toast = useToast()
   const b = useBatch(ctx)
@@ -500,6 +503,13 @@ function Today({ ctx, onGo }: { ctx: Ctx; onGo?: (t: AgentTab) => void }) {
     return <><p className="why">{why}</p>{sp && <p className="why spouse">{sp}</p>}</>
   }
   const g = goalState(ctx)
+  const [stoolHidden, setStoolHidden] = useState(() => !!agent.plan?.stool_hidden)
+  useEffect(() => { setStoolHidden(!!agent.plan?.stool_hidden) }, [agent.plan?.stool_hidden])
+  const hideStool = () => {
+    setStoolHidden(true)
+    toast('You can always unhide this feature in settings')
+    api.updateMyProfile(ctx.me, { plan: { ...(agent.plan ?? {}), stool_hidden: 1 } }).then(() => onProfileChange?.()).catch((e) => { setStoolHidden(false); toast((e as Error).message) })
+  }
 
   // Which goals are met right now: all caught up, weekly, daily, Card a Day.
   // The daily goal is met when every rock at the top is filled (everyone on today's list reached).
@@ -800,8 +810,13 @@ function Today({ ctx, onGo }: { ctx: Ctx; onGo?: (t: AgentTab) => void }) {
         </details>
       )}
 
-      {/* Preview for the broker only: the three-legged stool. */}
-      {!readOnly && ctx.me.role === 'broker' && agent.id === ctx.me.id && <MiniStool agent={agent} data={data} onOpen={() => onGo?.('stool')} />}
+      {/* The three-legged stool, for everyone (Dec 3, 2026). Each person can hide it; Settings brings it back. */}
+      {!readOnly && agent.id === ctx.me.id && !stoolHidden && (
+        <div className="st-wrap">
+          <MiniStool agent={agent} data={data} onOpen={() => onGo?.('stool')} />
+          <button type="button" className="st-hide" onClick={hideStool}>Hide</button>
+        </div>
+      )}
       <Extras ctx={ctx} />
 
       {logFor && <LogSheet c={logFor} suggested={sug(logFor)} goal={ctx.goal} onClose={() => setLogFor(null)} onLog={(k, n) => { const c = logFor; setLogFor(null); log(c, k, n) }} />}
@@ -1173,6 +1188,11 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
   const ids = new Set(recent.map((t) => t.id))
   const history = [...recent, ...older.touches.filter((t) => !ids.has(t.id))]
     .sort((a, b) => b.occurred_on.localeCompare(a.occurred_on) || (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+  // "Text to spouse": touches logged to their linked spouse, shown here as a record only (never a touch of theirs).
+  const echoes = (ctx.data.echoes ?? []).filter((e) => e.contact_id === live.id)
+  // Stable sort: on the same day, their own touches keep their order and spouse entries follow them.
+  const rows: ({ t: Touch } | { e: SpouseEcho })[] = [...history.map((t) => ({ t })), ...echoes.map((e) => ({ e }))]
+    .sort((a, b) => dayOfRow(b).localeCompare(dayOfRow(a)))
   const allCards = [...ctx.data.cards, ...older.cards]
   const cardFor = (t: Touch) => t.kind === 'card' && t.note?.startsWith('Card a Day: ')
     ? allCards.find((k) => k.sent_on === t.occurred_on && k.recipient_name === t.note!.slice('Card a Day: '.length))
@@ -1271,11 +1291,19 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
       </div>
 
       <div className="grp" style={{ marginTop: 18 }}>History <span className="note" style={{ fontWeight: 400 }}>{history.length} {history.length === 1 ? 'touch' : 'touches'}</span></div>
-      {history.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="note">Nothing logged yet. Your first touch will show up here.</p>
       ) : (
         <div className="hist">
-          {history.map((t) => {
+          {rows.map((r) => {
+            if ('e' in r) return (
+              <div key={`e-${r.e.id}`} className="hrow echo" aria-label={`${KIND_LABEL[r.e.kind]} to spouse, ${longDate(r.e.occurred_on)}`}>
+                <span className={`hic k-${r.e.kind}`}>{KIND_ICON[r.e.kind] ?? <ICheck />}</span>
+                <span style={{ flex: 1, minWidth: 0 }}><b>{KIND_LABEL[r.e.kind]} to spouse</b></span>
+                <span className="note" style={{ whiteSpace: 'nowrap' }}>{longDate(r.e.occurred_on)}</span>
+              </div>
+            )
+            const t = r.t
             const canNote = !ctx.readOnly && !t.is_group && !(t.kind === 'card' && t.note?.startsWith('Card a Day: '))
             const k = cardFor(t)
             const sub = k ? [k.occasion, k.note].filter(Boolean).join(' · ') : t.note && t.note !== 'Group touch' ? t.note : ''
@@ -1637,8 +1665,9 @@ function CardSteps({ ctx, preset, occasion, onBefore, onLogged }: { ctx: Ctx; pr
   const [rel, setRel] = useState('')
   const [occ, setOcc] = useState(occasion ?? '')
   const [otherOn, setOtherOn] = useState(false)
-  // A couple: one card addressed to both counts as a touch for each of them (on by default).
-  const [both, setBoth] = useState(true)
+  // A couple: one card addressed to both counts as a touch for each of them (asked each time: just them, or spouse as well).
+  // Linked spouse: does this card count for just them, or spouse as well? Just them unless picked (Dec 3, 2026).
+  const [both, setBoth] = useState(false)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -1737,10 +1766,14 @@ function CardSteps({ ctx, preset, occasion, onBefore, onLogged }: { ctx: Ctx; pr
           <p className="q" style={{ margin: 0 }}>Anything to remember?</p>
           <p className="note" style={{ marginTop: -8 }}>{occ} card to {person && partner && both ? coupleName(person, partner) : name.trim()} ({rel.toLowerCase()})</p>
           {person && partner && (
-            <label className="couple">
-              <input type="checkbox" checked={both} onChange={(e) => setBoth(e.target.checked)} />
-              <span><b>Addressed to both {person.first_name} and {partner.first_name}</b><small>One card for Card a Day, and a touch for each of them.</small></span>
-            </label>
+            <div className="couple" role="group" aria-label="Just them, or spouse as well?">
+              <b>Just them, or spouse as well?</b>
+              <div className="seg">
+                <button type="button" aria-pressed={!both} onClick={() => setBoth(false)}>Just them</button>
+                <button type="button" aria-pressed={both} onClick={() => setBoth(true)}>Spouse as well</button>
+              </div>
+              <small>{both ? `One card for Card a Day, and a card touch for ${person.first_name} and for ${partner.first_name}.` : `A card touch for ${person.first_name} only. ${partner.first_name}'s History shows "Card to spouse".`}</small>
+            </div>
           )}
           <textarea aria-label="Note" placeholder="Optional" value={note} onChange={(e) => setNote(e.target.value)} />
           {dup && agent.card_rule && (
@@ -3078,6 +3111,11 @@ function NewPeopleSheet({ ctx, batchId, onClose }: { ctx: Ctx; batchId: string; 
     try { await api.keepNewPeople(ids, tier); await ctx.reload(); setAsking(null); if (ids.length > 1) toast(`${ids.length} kept as ${tier}.`) } catch (e) { toast((e as Error).message) }
     setBusy(false)
   }
+  async function asLead(c: Contact) {
+    setBusy(true)
+    try { await api.keepNewPeopleAsLeads([c.id]); await ctx.reload(); toast(`${fullName(c)} kept as a lead. Find them in Leads.`) } catch (e) { toast((e as Error).message) }
+    setBusy(false)
+  }
   async function remove(c: Contact) {
     setBusy(true)
     try { await api.removeNewPerson(c.id); await ctx.reload(); toast(`${fullName(c)} removed.`) } catch (e) { toast((e as Error).message) }
@@ -3088,10 +3126,10 @@ function NewPeopleSheet({ ctx, batchId, onClose }: { ctx: Ctx; batchId: string; 
       <h3>New people</h3>
       <p className="note">{label} · {people.length} to review</p>
       {people.length === 0 ? (
-        <div className="card empty" style={{ marginTop: 12 }}><p>All reviewed. Everyone you kept is in your sphere now.</p></div>
+        <div className="card empty" style={{ marginTop: 12 }}><p>All reviewed. Everyone you added is in your sphere, and leads are in Leads.</p></div>
       ) : (
         <>
-          <button className="btn block" style={{ marginTop: 12 }} disabled={busy} onClick={() => keep(people.map((c) => c.id), 'B')}>Keep all as B</button>
+          <button className="btn block" style={{ marginTop: 12 }} disabled={busy} onClick={() => keep(people.map((c) => c.id), 'B')}>Add all to sphere as B</button>
           <div className="newlist">
             {people.map((c) => (
               <div key={c.id} className="newrow">
@@ -3104,7 +3142,9 @@ function NewPeopleSheet({ ctx, batchId, onClose }: { ctx: Ctx; batchId: string; 
                   </div>
                 ) : (
                   <div className="newacts">
-                    <button className="btn" disabled={busy} onClick={() => setAsking(c.id)}>Keep</button>
+                    {/* Entries: into the sphere (picks A or B, then Today can bring them up) or kept as a lead (Dec 3, 2026). */}
+                    <button className="btn" disabled={busy} onClick={() => setAsking(c.id)}>Add to sphere</button>
+                    <button className="btn" disabled={busy} onClick={() => asLead(c)}>Keep as lead</button>
                     <button className="btn ghost" disabled={busy} onClick={() => remove(c)}>Remove</button>
                   </div>
                 )}

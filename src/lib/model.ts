@@ -16,6 +16,10 @@ export interface Brokerage {
     morning_note?: { id: string; text: string; from: string; starts: string; ends: string } | null
     /** People (besides brokers) the broker has given the Agents view (recruiting and retention). */
     recruiters?: string[]
+    /** Besides the broker and coaches, who can post office announcements (admin, like Sarah and Haley). */
+    office_posters?: string[]
+    /** Where the office calendar comes from (set in SQL): the Google Calendar and the two schedule sheets. */
+    office?: { calendar_id?: string; event_sheet_id?: string; lunch_sheet_id?: string }
   }
 }
 
@@ -66,7 +70,7 @@ export interface Contact {
   /** Spouse or partner (linked both ways). One card addressed to both counts for both. */
   partner_id?: string | null
   /** Recruit mode: 'recruit' people live only in the broker's Recruiting views. */
-  sphere?: 'client' | 'recruit'
+  sphere?: 'client' | 'recruit' | 'lead'
   current_brokerage?: string | null
   years_licensed?: number | null
   /** Agents view: the day they got their license (a congratulations card every year). */

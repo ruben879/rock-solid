@@ -8,7 +8,9 @@ import { OfflineBar, PullToRefresh, Sheet, ToastProvider, store, useToast } from
 import { AgentWorkspace, type AgentTab } from './views/agent'
 import { AgentsOverview, DrawingView, TeamAdmin } from './views/team'
 import { Reminders } from './views/reminders'
-import { IChart, IHome, IPeople, ITeam, ITrophy } from './icons'
+import { IChart, IHome, ILeads, IOffice, IPeople, ITeam, ITrophy } from './icons'
+import { LeadsWorkspace } from './views/leads'
+import { OfficeWorkspace, unreadOffice } from './views/office'
 import { myInvites, unread } from './lib/together'
 import { HomeScreenTip } from './views/start'
 import { MorningNoteEditor, MorningScreen } from './views/morning'
@@ -191,7 +193,7 @@ function SignIn() {
   )
 }
 
-type Tab = AgentTab | 'team'
+type Tab = AgentTab | 'team' | 'leads' | 'office'
 type TeamView = 'agents' | 'invite' | 'draw' | 'note'
 
 function Signed({ session }: { session: Session }) {
@@ -200,7 +202,9 @@ function Signed({ session }: { session: Session }) {
   const [brokerage, setBrokerage] = useState<Brokerage | null>(null)
   const [team, setTeam] = useState<Profile[]>([])
   // Always open on Today (or Challenges when someone tapped a challenge link).
-  const [tab, setTab] = useState<Tab>(() => (store.get<string | null>('rs-join', null) ? 'cards' : store.get<string | null>('rs-go', null) === 'import' ? 'db' : 'week'))
+  // A tapped office announcement opens the app at #office.
+  const [tab, setTab] = useState<Tab>(() => (location.hash === '#office' ? 'office' : store.get<string | null>('rs-join', null) ? 'cards' : store.get<string | null>('rs-go', null) === 'import' ? 'db' : 'week'))
+  const [officeNew, setOfficeNew] = useState(0)
   // Coming back after a while also lands on Today.
   useEffect(() => {
     let hiddenAt = 0
@@ -237,6 +241,16 @@ function Signed({ session }: { session: Session }) {
   // Bubble on Challenges: new posts from others since you last looked, plus waiting invites.
   const [invites, setInvites] = useState(0)
   const [fresh, setFresh] = useState(0)
+  // Bubble on Office: announcements posted since you last opened it (checked on open, when the app comes back, and every 2 minutes).
+  useEffect(() => {
+    if (!me) return
+    const check = () => { if (navigator.onLine) unreadOffice(me).then(setOfficeNew, () => {}) }
+    check()
+    const vis = () => document.visibilityState === 'visible' && check()
+    document.addEventListener('visibilitychange', vis)
+    const t = setInterval(check, 120000)
+    return () => { document.removeEventListener('visibilitychange', vis); clearInterval(t) }
+  }, [me])
   useEffect(() => {
     const uid = session.user.id
     const check = () => {
@@ -312,12 +326,15 @@ function Signed({ session }: { session: Session }) {
 
   const leads = me.role !== 'agent'
   // Three tabs: Today sits in the middle, bigger and gold. Progress and Team (broker and coaches) are buttons at the top.
+  // Leads opens its own interface (Top 100 brings you back); Office is the brokerage hub. Both added Dec 3, 2026.
   const tabs: [Tab, string, ReactNode][] = [
     ['db', 'People', <IPeople key="p" />],
+    ...(!viewing ? [['leads', 'Leads', <ILeads key="l" />] as [Tab, string, ReactNode]] : []),
     ['week', 'Today', <IHome key="h" size={28} />],
+    ['office', 'Office', <IOffice key="o" />],
     ['cards', 'Challenges', <ITrophy key="c" />],
   ]
-  const allowed = [...tabs.map(([k]) => k), 'activity' as Tab, ...(me.role === 'broker' && !viewing ? (['stool'] as Tab[]) : []), ...(leads && !viewing ? (['team'] as Tab[]) : [])]
+  const allowed = [...tabs.map(([k]) => k), 'activity' as Tab, ...(!viewing ? (['stool'] as Tab[]) : []), ...(leads && !viewing ? (['team'] as Tab[]) : [])]
   const current = allowed.includes(tab) ? tab : 'week'
   const go = (t: Tab) => { setTab(t); window.scrollTo({ top: 0 }) }
   const subject = viewing ?? me
@@ -342,7 +359,9 @@ function Signed({ session }: { session: Session }) {
             </span>
           </div>
         )}
-        {current !== 'team' && (
+        {current === 'leads' && <LeadsWorkspace me={me} />}
+        {current === 'office' && <OfficeWorkspace me={me} brokerage={brokerage} team={team} onSeen={() => setOfficeNew(0)} />}
+        {current !== 'team' && current !== 'leads' && current !== 'office' && (
           <AgentWorkspace key={subject.id} me={me} agent={subject} brokerage={brokerage} tab={current as AgentTab} readOnly={!!viewing} onProfileChange={loadProfile} onGo={(t) => go(t)} />
         )}
         {current === 'team' && (
@@ -362,15 +381,24 @@ function Signed({ session }: { session: Session }) {
         )}
       </Shell>
       <PullToRefresh />
+      {current === 'leads' ? (
+        <nav className="bottom leadsbar" aria-label="Leads">
+          <div className="wrap">
+            <button onClick={() => go('week')}><span className="navic"><IHome /></span>Top 100</button>
+            <button aria-current="page"><span className="navic"><ILeads /></span>Leads</button>
+          </div>
+        </nav>
+      ) : (
       <nav className="bottom" aria-label="Main">
         <div className="wrap">
           {tabs.map(([k, l, icon]) => (
             <button key={k} className={k === 'week' ? 'center' : undefined} aria-current={current === k ? 'page' : undefined} onClick={() => go(k)} aria-label={k === 'week' && openCount > 0 && !viewing ? `${l}, ${openCount} open` : undefined}>
-              <span className="navic">{icon}{k === 'week' && openCount > 0 && !viewing && <span className="bubble">{openCount > 99 ? '99+' : openCount}</span>}{k === 'cards' && !viewing && fresh > 0 && <span className="bubble">{fresh > 99 ? '99+' : fresh}</span>}{k === 'cards' && !viewing && !fresh && invites > 0 && <span className="dot" aria-label={`${invites} invite${invites === 1 ? '' : 's'}`} />}</span>{l}
+              <span className="navic">{icon}{k === 'week' && openCount > 0 && !viewing && <span className="bubble">{openCount > 99 ? '99+' : openCount}</span>}{k === 'cards' && !viewing && fresh > 0 && <span className="bubble">{fresh > 99 ? '99+' : fresh}</span>}{k === 'cards' && !viewing && !fresh && invites > 0 && <span className="dot" aria-label={`${invites} invite${invites === 1 ? '' : 's'}`} />}{k === 'office' && officeNew > 0 && current !== 'office' && <span className="bubble" aria-label={`${officeNew} new`}>{officeNew > 99 ? '99+' : officeNew}</span>}</span>{l}
             </button>
           ))}
         </div>
       </nav>
+      )}
       {!viewing && <HomeScreenTip />}
       {cheering && <CheerSheet me={me} to={cheering} onClose={() => setCheering(null)} />}
       {!viewing && !store.get<string | null>('rs-join', null) && <MorningScreen key={brokerage?.settings?.morning_note?.id ?? 'day'} me={me} brokerage={brokerage} />}
@@ -387,6 +415,7 @@ function Signed({ session }: { session: Session }) {
           <h3>{me.full_name || me.email}</h3>
           <p className="note">{me.email} · {me.role === 'broker' ? 'Broker' : me.role === 'coach' ? 'Coach' : 'Agent'} · {brokerage?.name ?? 'Clear Rock Realty'}</p>
           <SkinPicker />
+          <StoolToggle me={me} onChange={loadProfile} />
           <PasswordSetup email={me.email} />
           <Reminders me={me} />
           <div className="menu" style={{ marginTop: 12 }}>
@@ -398,6 +427,23 @@ function Signed({ session }: { session: Session }) {
         </Sheet>
       )}
     </>
+  )
+}
+
+/** Settings: show or hide the three-legged stool on Today (per person, saved on the account). */
+function StoolToggle({ me, onChange }: { me: Profile; onChange: () => void }) {
+  const toast = useToast()
+  const [on, setOn] = useState(!me.plan?.stool_hidden)
+  const flip = async (v: boolean) => {
+    setOn(v)
+    try { await api.updateMyProfile(me, { plan: { ...(me.plan ?? {}), stool_hidden: v ? 0 : 1 } }); onChange() }
+    catch (e) { setOn(!v); toast((e as Error).message) }
+  }
+  return (
+    <label className="toggle-row">
+      <span><b>Three legs on Today</b><small>Sphere, social media and farming at a glance.</small></span>
+      <input type="checkbox" role="switch" checked={on} onChange={(e) => flip(e.target.checked)} aria-label="Show the three legs on Today" />
+    </label>
   )
 }
 
