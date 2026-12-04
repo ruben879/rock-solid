@@ -4,6 +4,7 @@ import { addDays, daysBetween, fmt, monthStart, parse, today, weekStart, ymd } f
 import type { BdayEntry, BirthdayPlan, Occasion, Brokerage, Card, Contact, Heat, Profile, Tier, Touch, TouchKind } from '../lib/model'
 import { doneOnToday, newDayIds } from '../lib/todayQueue'
 import type { SpouseEcho } from '../lib/offline'
+import { isFoldOpen, setFoldOpen, type FoldSection } from '../lib/fold'
 import {
   HEAT_NAME, KIND_LABEL, TIERS, TIER_NAMES, cardCoverage, cardWithin12Months, rotation, shuffled, dailyFromPeople, dailyForPeople, fullName, heat, score, signal, suggestKind, telOf, tierDays, touchCounts,
   planNumbers, canRecruit, coupleName, birthdaysToday, entryStillValid, SKIP_CARD_NOTE, planOf, NEW_DATE_PLAN, newDatePlans, yearsOn, OCCASION_META, OCCASION_LIST, hasYear, NO_YEAR,
@@ -1170,6 +1171,24 @@ const occPlans = (o: Occasion): [BirthdayPlan, string, string][] => {
 }
 const PLAN_SHORT: Record<BirthdayPlan, string> = { text: 'Text on the day', card: 'Mail a card', both: 'Card and a text', none: 'Off' }
 
+/**
+ * A section of a contact's page that folds open or closed from its header (Dec 4, 2026). Starts open; the choice is
+ * remembered for the whole app, so a collapsed History stays collapsed on the next person. Contents never change.
+ */
+function Fold({ section, title, extra, style, children }: { section: FoldSection; title: string; extra?: ReactNode; style?: CSSProperties; children: ReactNode }) {
+  const [open, setOpen] = useState(() => isFoldOpen(store, section))
+  const flip = () => { setOpen(!open); setFoldOpen(store, section, !open) }
+  return (
+    <section className={`fold${open ? ' open' : ''}`} style={style}>
+      <button type="button" className="grp fold-h" aria-expanded={open} aria-controls={`fold-${section}`} onClick={flip}>
+        <span className="fold-t">{title}{extra ? <> {extra}</> : null}</span>
+        <svg className="fold-chev" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      <div id={`fold-${section}`} hidden={!open}>{children}</div>
+    </section>
+  )
+}
+
 function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClose: () => void; onEdit: () => void }) {
   const live = ctx.data.contacts.find((x) => x.id === c.id) ?? c
   const toast = useToast()
@@ -1272,6 +1291,7 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
         <button className="btn block fuset" onClick={() => setFu(true)}><IBell size={18} /> Set a follow-up</button>
       )}
 
+      <Fold section="info" title="Contact info">
       <div className="facts">
         {live.phone && (
           <div><span>Phone</span><b>{ctx.readOnly ? live.phone : <a href={`tel:${telOf(live.phone)}`}>{live.phone}</a>}</b></div>
@@ -1289,8 +1309,9 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
         {live.notes && <div><span>Notes</span><b style={{ fontWeight: 400, whiteSpace: 'pre-wrap' }}>{live.notes}</b></div>}
         {!live.phone && !live.email && !where && !shown.length && !live.notes && <p className="note">No contact details yet. Tap Edit details to add them.</p>}
       </div>
+      </Fold>
 
-      <div className="grp" style={{ marginTop: 18 }}>History <span className="note" style={{ fontWeight: 400 }}>{history.length} {history.length === 1 ? 'touch' : 'touches'}</span></div>
+      <Fold section="history" title="History" extra={<span className="note" style={{ fontWeight: 400 }}>{history.length} {history.length === 1 ? 'touch' : 'touches'}</span>} style={{ marginTop: 18 }}>
       {rows.length === 0 ? (
         <p className="note">Nothing logged yet. Your first touch will show up here.</p>
       ) : (
@@ -1322,6 +1343,7 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
           })}
         </div>
       )}
+      </Fold>
 
       <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
         {!ctx.readOnly && <button className="btn primary" style={{ flex: 1 }} onClick={onEdit}>Edit details</button>}

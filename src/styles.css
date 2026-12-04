@@ -1076,3 +1076,11 @@ nav.bottom.leadsbar { border-top: 2px solid var(--navy); }
 .newrow { flex-wrap: wrap; }
 .newrow .newacts { display: flex; flex-wrap: wrap; gap: 6px; }
 .leads-head .btn { flex: none; white-space: nowrap; gap: 6px; }
+
+/* Collapsible sections on a contact's page (Dec 4, 2026): the header is the toggle, with a chevron that turns. */
+.fold-h { width: 100%; background: none; border: 0; padding: 6px 0; margin-bottom: 4px; font: inherit; font-size: 15px; font-weight: 600; color: var(--ink); cursor: pointer; text-align: left; flex-wrap: nowrap; }
+.fold-h .fold-t { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.fold-chev { flex: none; color: var(--muted); transition: transform .18s ease; transform: rotate(-90deg); }
+.fold.open .fold-chev { transform: rotate(0deg); }
+.fold:first-of-type .fold-h { margin-top: 14px; }
+@media (prefers-reduced-motion: reduce) { .fold-chev { transition: none; } }
