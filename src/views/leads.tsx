@@ -1,9 +1,10 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import * as api from '../lib/data'
-import { fmt } from '../lib/dates'
+import { fmt, parse, today, ymd } from '../lib/dates'
 import { KIND_LABEL, fullName, telOf, type Contact, type Profile, type Touch, type TouchKind } from '../lib/model'
 import { Sheet, useToast } from '../ui'
-import { IPhone, IPlus, ISearch, IText } from '../icons'
+import { IBell, IPhone, IPlus, ISearch, IText } from '../icons'
+import { FollowUpSheet } from './agent'
 
 /*
   Leads (Dec 3, 2026): every contact an agent runs into, even cold leads, in an interface of its own so it never
@@ -71,10 +72,18 @@ function LeadSheet({ me, c, touches, reload, onEdit, onClose }: { me: Profile; c
   const toast = useToast()
   const [confirm, setConfirm] = useState<'delete' | 'move' | null>(null)
   const [busy, setBusy] = useState(false)
+  const [fu, setFu] = useState(false)
   const name = c.first_name || fullName(c)
   const history = [...touches].sort((a, b) => b.occurred_on.localeCompare(a.occurred_on) || (b.created_at ?? '').localeCompare(a.created_at ?? ''))
   const log = async (k: TouchKind) => {
-    try { await api.logTouch(me, c.id, k); await reload(); toast(`${KIND_LABEL[k]} recorded for ${name}. Leads don't count toward your rocks.`) }
+    try {
+      await api.logTouch(me, c.id, k)
+      // Same as the sphere: reaching out on or after the follow-up day finishes the follow-up.
+      const done = !!c.follow_up_on && c.follow_up_on <= ymd(today())
+      if (done) await api.clearFollowUp(c)
+      await reload()
+      toast(`${KIND_LABEL[k]} recorded for ${name}.${done ? ' Follow-up done.' : ''} Leads don't count toward your rocks.`)
+    }
     catch (e) { toast((e as Error).message) }
   }
   const run = async (f: () => Promise<void>, done: string) => {
@@ -98,6 +107,18 @@ function LeadSheet({ me, c, touches, reload, onEdit, onClose }: { me: Profile; c
       <div className="qlog" role="group" aria-label="Record a touch">
         {LOG_KINDS.map((k) => <button key={k} className="btn" onClick={() => log(k)}>{KIND_LABEL[k]}</button>)}
       </div>
+      {c.follow_up_on ? (
+        <div className="furow">
+          <span className="fubadge" style={{ margin: 0 }}><IBell size={14} /> Follow up {parse(c.follow_up_on) <= today() ? 'today' : fmt(c.follow_up_on)}</span>
+          {c.follow_up_note && <p>{c.follow_up_note}</p>}
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <button className="btn" style={{ flex: 1 }} onClick={() => setFu(true)}>Change</button>
+            <button className="btn ghost" style={{ flex: 1 }} onClick={async () => { try { await api.setFollowUp(c, null, null); await reload(); toast('Follow-up cleared.') } catch (e) { toast((e as Error).message) } }}>Clear</button>
+          </div>
+        </div>
+      ) : (
+        <button className="btn block fuset" onClick={() => setFu(true)}><IBell size={18} /> Set a follow-up</button>
+      )}
       <div className="grp" style={{ marginTop: 18 }}>History <span className="note" style={{ fontWeight: 400 }}>{history.length} {history.length === 1 ? 'touch' : 'touches'}</span></div>
       {history.length === 0 ? <p className="note">Nothing logged yet.</p> : (
         <div className="hist">
@@ -115,6 +136,7 @@ function LeadSheet({ me, c, touches, reload, onEdit, onClose }: { me: Profile; c
       </div>
       <button className="btn ghost block" style={{ marginTop: 6 }} onClick={() => setConfirm('move')}>Move to My Sphere</button>
       <button className="btn ghost block" style={{ marginTop: 2 }} onClick={() => setConfirm('delete')}>Delete lead</button>
+      {fu && <FollowUpSheet reload={reload} c={c} lead onClose={() => setFu(false)} />}
       {confirm === 'move' && (
         <Sheet label="Move to My Sphere" onClose={() => setConfirm(null)}>
           <h3>Move {name} to your Top 100?</h3>
@@ -137,7 +159,7 @@ function LeadSheet({ me, c, touches, reload, onEdit, onClose }: { me: Profile; c
 
 function LeadEdit({ me, c, reload, onClose }: { me: Profile; c: Contact | null; reload: () => Promise<void>; onClose: () => void }) {
   const toast = useToast()
-  const [f, setF] = useState({ first_name: c?.first_name ?? '', last_name: c?.last_name ?? '', phone: c?.phone ?? '', email: c?.email ?? '', source: c?.source ?? '', notes: c?.notes ?? '' })
+  const [f, setF] = useState({ first_name: c?.first_name ?? '', last_name: c?.last_name ?? '', phone: c?.phone ?? '', email: c?.email ?? '', source: c?.source ?? '', notes: c?.notes ?? '', follow_up_on: c?.follow_up_on ?? '' })
   const [busy, setBusy] = useState(false)
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }))
   async function save(e: FormEvent) {
@@ -146,7 +168,9 @@ function LeadEdit({ me, c, reload, onClose }: { me: Profile; c: Contact | null; 
     setBusy(true)
     try {
       const blank = (v: string) => v.trim() || null
-      await api.saveLead(me, { first_name: f.first_name.trim(), last_name: f.last_name.trim(), phone: blank(f.phone), email: blank(f.email), source: blank(f.source), notes: blank(f.notes) }, c?.id)
+      await api.saveLead(me, { first_name: f.first_name.trim(), last_name: f.last_name.trim(), phone: blank(f.phone), email: blank(f.email), source: blank(f.source), notes: blank(f.notes),
+        // The date only; a note written with Set a follow-up stays, unless the date is cleared.
+        ...(f.follow_up_on ? { follow_up_on: f.follow_up_on } : { follow_up_on: null, follow_up_note: null }) }, c?.id)
       await reload(); toast(c ? 'Saved.' : `${f.first_name.trim()} added to Leads.`); onClose()
     } catch (err) { toast((err as Error).message) }
     setBusy(false)
@@ -161,6 +185,12 @@ function LeadEdit({ me, c, reload, onClose }: { me: Profile; c: Contact | null; 
         <label className="field"><span>Email</span><input type="email" value={f.email} onChange={set('email')} autoComplete="email" /></label>
         <label className="field"><span>Where you met</span><input value={f.source} onChange={set('source')} placeholder="Open house, church, the gym…" /></label>
         <label className="field"><span>Notes</span><textarea value={f.notes} onChange={set('notes')} /></label>
+        <label className="field"><span>Follow up on (optional)</span>
+          <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input type="date" style={{ flex: 1 }} value={f.follow_up_on} onChange={set('follow_up_on')} aria-label="Follow up on" />
+            {f.follow_up_on && <button type="button" className="btn ghost" onClick={() => setF((x) => ({ ...x, follow_up_on: '' }))}>Clear</button>}
+          </span>
+        </label>
         <button className="btn primary lg block" disabled={busy}>{busy ? 'Saving…' : c ? 'Save' : 'Add lead'}</button>
         <button type="button" className="btn ghost block" onClick={onClose}>Cancel</button>
       </form>

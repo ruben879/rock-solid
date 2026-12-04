@@ -728,7 +728,7 @@ export async function shareTodayQueue(me: Profile, day: string, ids: string[], q
 
 // ---------- Leads: everyone you run into, kept apart from your Top 100 ----------
 const leadErr = (m: string) => (/sphere|contacts_sphere_check/.test(m) ? 'Leads need the 0024 SQL run in Supabase first.' : m)
-export type LeadInput = Pick<Contact, 'first_name' | 'last_name' | 'phone' | 'email' | 'source' | 'notes'>
+export type LeadInput = Pick<Contact, 'first_name' | 'last_name' | 'phone' | 'email' | 'source' | 'notes'> & Partial<Pick<Contact, 'follow_up_on' | 'follow_up_note'>>
 /** Add or change a lead. Leads never come up on Today and never count toward rocks. */
 export async function saveLead(me: Profile, input: LeadInput, id?: string) {
   needOnline()

@@ -1121,8 +1121,11 @@ function PersonGauge({ ctx, c }: { ctx: Ctx; c: Contact }) {
   )
 }
 
-/** Pick a day (and what it's about). That person shows up at the top of Today that day. */
-function FollowUpSheet({ ctx, c, onClose }: { ctx: Ctx; c: Contact; onClose: () => void }) {
+/**
+ * Pick a day (and what it's about). A sphere contact shows up at the top of Today that day; a lead (Dec 4, 2026)
+ * puts a bubble on the Leads tab that day instead, since leads stay off Today.
+ */
+export function FollowUpSheet({ reload, c, lead, onClose }: { reload: () => Promise<void>; c: Contact; lead?: boolean; onClose: () => void }) {
   const toast = useToast()
   const t = today()
   const opts: [string, Date][] = [['Tomorrow', addDays(t, 1)], ['In 3 days', addDays(t, 3)], ['Next week', addDays(t, 7)], ['In 2 weeks', addDays(t, 14)], ['In a month', addDays(t, 30)]]
@@ -1135,15 +1138,15 @@ function FollowUpSheet({ ctx, c, onClose }: { ctx: Ctx; c: Contact; onClose: () 
     setBusy(true)
     try {
       await api.setFollowUp(c, on, note.trim() || null)
-      await ctx.reload()
-      toast(`${c.first_name || 'They'} will be at the top of Today on ${fmt(on)}.`)
+      await reload()
+      toast(lead ? `Follow-up set. The Leads tab will remind you on ${fmt(on)}.` : `${c.first_name || 'They'} will be at the top of Today on ${fmt(on)}.`)
       onClose()
     } catch (e) { toast((e as Error).message); setBusy(false) }
   }
   return (
     <Sheet label="Set a follow-up" onClose={onClose}>
       <h3>Follow up with {c.first_name || fullName(c)}</h3>
-      <p className="note">They'll show up at the top of Today that day, marked as a follow-up, with your note.</p>
+      <p className="note">{lead ? "That day the Leads tab gets a bubble until you reach out. Leads stay off Today." : "They'll show up at the top of Today that day, marked as a follow-up, with your note."}</p>
       <div className="chips" style={{ marginTop: 12 }}>
         {opts.map(([l, d]) => <button key={l} type="button" aria-pressed={on === ymd(d)} onClick={() => setOn(ymd(d))}>{l}</button>)}
       </div>
@@ -1361,7 +1364,7 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
         </Sheet>
       )}
       {noteOn && <NoteSheet ctx={ctx} t={noteOn.t} c={live} onClose={() => setNoteOn(null)} onUndo={noteOn.fresh ? () => undo(noteOn.t) : undefined} />}
-      {fu && <FollowUpSheet ctx={ctx} c={live} onClose={() => setFu(false)} />}
+      {fu && <FollowUpSheet reload={ctx.reload} c={live} onClose={() => setFu(false)} />}
       {delT && (
         <Sheet label="Delete this touch" onClose={() => setDelT(null)}>
           <h3>Delete this {touchLabel(delT).toLowerCase()}?</h3>
