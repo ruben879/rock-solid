@@ -205,6 +205,8 @@ function Signed({ session }: { session: Session }) {
   // A tapped office announcement opens the app at #office.
   const [tab, setTab] = useState<Tab>(() => (location.hash === '#office' ? 'office' : store.get<string | null>('rs-join', null) ? 'cards' : store.get<string | null>('rs-go', null) === 'import' ? 'db' : 'week'))
   const [officeNew, setOfficeNew] = useState(0)
+  // Bubble on Leads (Dec 4): your leads whose follow-up date has come, with nothing logged since. Follows your data live.
+  const leadsDue = api.useDueLeadCount(me?.id)
   // Coming back after a while also lands on Today.
   useEffect(() => {
     let hiddenAt = 0
@@ -393,7 +395,7 @@ function Signed({ session }: { session: Session }) {
         <div className="wrap">
           {tabs.map(([k, l, icon]) => (
             <button key={k} className={k === 'week' ? 'center' : undefined} aria-current={current === k ? 'page' : undefined} onClick={() => go(k)} aria-label={k === 'week' && openCount > 0 && !viewing ? `${l}, ${openCount} open` : undefined}>
-              <span className="navic">{icon}{k === 'week' && openCount > 0 && !viewing && <span className="bubble">{openCount > 99 ? '99+' : openCount}</span>}{k === 'cards' && !viewing && fresh > 0 && <span className="bubble">{fresh > 99 ? '99+' : fresh}</span>}{k === 'cards' && !viewing && !fresh && invites > 0 && <span className="dot" aria-label={`${invites} invite${invites === 1 ? '' : 's'}`} />}{k === 'office' && officeNew > 0 && current !== 'office' && <span className="bubble" aria-label={`${officeNew} new`}>{officeNew > 99 ? '99+' : officeNew}</span>}</span>{l}
+              <span className="navic">{icon}{k === 'week' && openCount > 0 && !viewing && <span className="bubble">{openCount > 99 ? '99+' : openCount}</span>}{k === 'cards' && !viewing && fresh > 0 && <span className="bubble">{fresh > 99 ? '99+' : fresh}</span>}{k === 'cards' && !viewing && !fresh && invites > 0 && <span className="dot" aria-label={`${invites} invite${invites === 1 ? '' : 's'}`} />}{k === 'office' && officeNew > 0 && current !== 'office' && <span className="bubble" aria-label={`${officeNew} new`}>{officeNew > 99 ? '99+' : officeNew}</span>}{k === 'leads' && leadsDue > 0 && <span className="bubble" aria-label={`${leadsDue} ${leadsDue === 1 ? 'lead needs' : 'leads need'} you`}>{leadsDue > 99 ? '99+' : leadsDue}</span>}</span>{l}
             </button>
           ))}
         </div>

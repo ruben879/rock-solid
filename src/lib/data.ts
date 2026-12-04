@@ -6,6 +6,7 @@ import { OCCASION_META, cardWithin12Months, fullName, newDatePlans } from './mod
 import type { CheckItem, Existing, MatchField, MatchPlan } from './importer'
 import { compareRow } from './importer'
 import { exec, flush, getCached, isNetworkError, isOnline, pendingCount, setCached, subscribe, uuid, type AgentData, type SpouseEcho } from './offline'
+import { dueLeadCount } from './leadsDue'
 export type { AgentData } from './offline'
 
 const PROFILE_COLS = 'id, brokerage_id, full_name, email, role, coach_id, tier_days, daily_goal, weekly_goal, card_rule, plan'
@@ -137,6 +138,29 @@ export function useAgentData(agentIds: string[]) {
   // Two spheres, kept apart: everything client-side only ever sees clients and their touches.
   const split = useMemo(() => (data ? splitSpheres(data) : null), [data])
   return { data: split?.client ?? null, recruits: split?.recruit ?? null, leads: split?.lead ?? null, error, reload }
+}
+
+/**
+ * How many of your leads need you today, for the bubble on the Leads tab. Reads the copy of your data already on the
+ * phone and follows it live (every log, edit or refresh updates it), without loading anything extra.
+ * Re-checks the date when the app comes back and each minute, so a follow-up coming due raises it on its own.
+ */
+export function useDueLeadCount(agentId: string | null | undefined) {
+  const [data, setData] = useState<AgentData | null>(() => (agentId ? getCached(agentId) : null))
+  const [day, setDay] = useState(() => ymd(today()))
+  useEffect(() => {
+    if (!agentId) { setData(null); return }
+    setData(getCached(agentId))
+    return subscribe(agentId, setData)
+  }, [agentId])
+  useEffect(() => {
+    const tick = () => setDay(ymd(today()))
+    const vis = () => document.visibilityState === 'visible' && tick()
+    document.addEventListener('visibilitychange', vis)
+    const t = setInterval(tick, 60000)
+    return () => { document.removeEventListener('visibilitychange', vis); clearInterval(t) }
+  }, [])
+  return useMemo(() => (data ? dueLeadCount(data.contacts, data.touches, day) : 0), [data, day])
 }
 
 /** Recruits and leads, and their touches, kept out of every client list, queue and count. */
