@@ -1084,3 +1084,14 @@ nav.bottom.leadsbar { border-top: 2px solid var(--navy); }
 .fold.open .fold-chev { transform: rotate(0deg); }
 .fold:first-of-type .fold-h { margin-top: 14px; }
 @media (prefers-reduced-motion: reduce) { .fold-chev { transition: none; } }
+
+/* Contact page, Dec 4: Notes section preview, and the record row as a quiet bookkeeping strip under the status card. */
+.fold-h .fold-t { min-width: 0; flex: 1; flex-wrap: nowrap; }
+.fold-prev { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; font-size: 14px; color: var(--muted); }
+.fold-prev.none { font-style: italic; opacity: .8; }
+.notes-full { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; color: var(--ink); }
+.qlabel.quiet { margin: 12px 2px -6px; font-size: 12px; }
+.qlog.quiet { display: flex; flex-wrap: nowrap; gap: 4px; margin: 10px 0 2px; }
+.qlog.quiet button { flex: 1 1 auto; flex-direction: row; justify-content: center; gap: 3px; min-width: 0; padding: 5px 4px; border-radius: 999px; background: none; border: 1px solid var(--line); font-size: 11.5px; font-weight: 500; color: var(--muted); white-space: nowrap; line-height: 1.2; }
+.qlog.quiet button svg { width: 12px; height: 12px; flex: none; color: var(--muted); }
+@media (max-width: 430px) { .qlog.quiet button svg { display: none; } }

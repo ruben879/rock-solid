@@ -4,7 +4,7 @@ import { addDays, daysBetween, fmt, monthStart, parse, today, weekStart, ymd } f
 import type { BdayEntry, BirthdayPlan, Occasion, Brokerage, Card, Contact, Heat, Profile, Tier, Touch, TouchKind } from '../lib/model'
 import { doneOnToday, newDayIds } from '../lib/todayQueue'
 import type { SpouseEcho } from '../lib/offline'
-import { isFoldOpen, setFoldOpen, type FoldSection } from '../lib/fold'
+import { isFoldOpen, setFoldOpen, notesPreview, NO_NOTES, type FoldSection } from '../lib/fold'
 import {
   HEAT_NAME, KIND_LABEL, TIERS, TIER_NAMES, cardCoverage, cardWithin12Months, rotation, shuffled, dailyFromPeople, dailyForPeople, fullName, heat, score, signal, suggestKind, telOf, tierDays, touchCounts,
   planNumbers, canRecruit, coupleName, birthdaysToday, entryStillValid, SKIP_CARD_NOTE, planOf, NEW_DATE_PLAN, newDatePlans, yearsOn, OCCASION_META, OCCASION_LIST, hasYear, NO_YEAR,
@@ -1080,7 +1080,7 @@ function NoteSheet({ ctx, t, c, onClose, onUndo }: { ctx: Ctx; t: Touch; c: Cont
 const longDate = (d: string) => parse(d).toLocaleDateString('en-US', hasYear(d) ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'long', day: 'numeric' })
 const monthDay = (d: string) => parse(d).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })
 
-/** How it's going with one person: same status as the Progress page, when you last reached them, when they're due, and the mix. */
+/** How it's going with one person: same status as the Progress page, when you last reached them, when they're due, and the yearly count. (The per-kind mix lives in History.) */
 function PersonGauge({ ctx, c }: { ctx: Ctx; c: Contact }) {
   const mine = ctx.data.touches.filter((t) => t.contact_id === c.id && !t.is_group)
   const personal = useMemo(() => touchCounts(mine), [mine])
@@ -1091,11 +1091,8 @@ function PersonGauge({ ctx, c }: { ctx: Ctx; c: Contact }) {
   const due = last ? addDays(parse(last), every) : null
   const ago = last ? daysBetween(parse(last), today()) : 0
   const since = ymd(addDays(today(), -365))
-  const kinds: TouchKind[] = ['call', 'text', 'card', 'facetoface', 'popby']
-  const year = mine.filter((t) => t.occurred_on >= since)
   // Toward the yearly goal, group sends count too (same as before).
   const all12 = ctx.data.touches.filter((t) => t.contact_id === c.id && t.occurred_on >= since).length
-  const mix = kinds.map((k) => [k, year.filter((t) => t.kind === k).length] as const).filter(([, n]) => n > 0)
   return (
     <div className="pgauge">
       <div className="pg-top">
@@ -1109,14 +1106,6 @@ function PersonGauge({ ctx, c }: { ctx: Ctx; c: Contact }) {
         <span><b>{all12}</b> of {ctx.goal} touches in the last 12 months</span>
         <div className="m36"><i style={{ width: `${Math.min(100, (all12 / ctx.goal) * 100)}%` }} /></div>
       </div>
-      {year.length > 0 && (
-        <>
-          <div className="mix" style={{ height: 10, marginTop: 10 }}>{mix.map(([k, n]) => <i key={k} className={`k-${k}`} style={{ flex: n }} />)}</div>
-          <div className="legend" style={{ marginTop: 6, fontSize: 13 }}>
-            {mix.map(([k, n]) => <span key={k}><i className={`k-${k}`} /> <b>{n}</b> {k === 'facetoface' ? 'face to face' : `${KIND_LABEL[k].toLowerCase()}${n === 1 ? '' : 's'}`}</span>)}
-          </div>
-        </>
-      )}
     </div>
   )
 }
@@ -1178,13 +1167,14 @@ const PLAN_SHORT: Record<BirthdayPlan, string> = { text: 'Text on the day', card
  * A section of a contact's page that folds open or closed from its header (Dec 4, 2026). Starts open; the choice is
  * remembered for the whole app, so a collapsed History stays collapsed on the next person. Contents never change.
  */
-function Fold({ section, title, extra, style, children }: { section: FoldSection; title: string; extra?: ReactNode; style?: CSSProperties; children: ReactNode }) {
+function Fold({ section, title, extra, style, children }: { section: FoldSection; title: string; extra?: ReactNode | ((open: boolean) => ReactNode); style?: CSSProperties; children: ReactNode }) {
   const [open, setOpen] = useState(() => isFoldOpen(store, section))
   const flip = () => { setOpen(!open); setFoldOpen(store, section, !open) }
+  const more = typeof extra === 'function' ? extra(open) : extra
   return (
     <section className={`fold${open ? ' open' : ''}`} style={style}>
       <button type="button" className="grp fold-h" aria-expanded={open} aria-controls={`fold-${section}`} onClick={flip}>
-        <span className="fold-t">{title}{extra ? <> {extra}</> : null}</span>
+        <span className="fold-t">{title}{more ? <> {more}</> : null}</span>
         <svg className="fold-chev" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       <div id={`fold-${section}`} hidden={!open}>{children}</div>
@@ -1270,15 +1260,15 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
           <a className="go k-text" href={`sms:${telOf(live.phone)}`} onClick={() => setReachP('text')}><IText size={20} /> Text</a>
         </div>
       ))}
-      {!ctx.readOnly && <div className="qlabel">{live.phone ? 'Already reached out? Record it:' : 'Record a touch:'}</div>}
+      <PersonGauge ctx={ctx} c={live} />
+      {!ctx.readOnly && <div className="qlabel quiet">{live.phone ? 'Already reached out? Record it:' : 'Record a touch:'}</div>}
       {!ctx.readOnly && (
-        <div className="qlog" role="group" aria-label="Log a touch">
+        <div className="qlog quiet" role="group" aria-label="Log a touch">
           {(['call', 'text', 'card', 'popby', 'facetoface'] as TouchKind[]).map((k) => (
             <button key={k} className={`k-${k}`} onClick={() => quick(k)}>{KIND_ICON[k]}<span>{k === 'facetoface' ? 'Face to face' : KIND_LABEL[k]}</span></button>
           ))}
         </div>
       )}
-      <PersonGauge ctx={ctx} c={live} />
       {live.follow_up_on ? (
         <div className="furow">
           <span className="fubadge" style={{ margin: 0 }}><IBell size={14} /> Follow up {parse(live.follow_up_on) <= today() ? 'today' : fmt(live.follow_up_on)}</span>
@@ -1294,7 +1284,16 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
         <button className="btn block fuset" onClick={() => setFu(true)}><IBell size={18} /> Set a follow-up</button>
       )}
 
-      <Fold section="info" title="Contact info">
+      <Fold section="notes" title="Notes" extra={(open) => {
+        const p = notesPreview(live.notes)
+        return !p ? <span className="fold-prev none">{NO_NOTES}</span> : open ? null : <span className="fold-prev">{p}</span>
+      }}>
+        {notesPreview(live.notes)
+          ? <p className="notes-full">{live.notes!.trim()}</p>
+          : <p className="note">{ctx.readOnly ? 'Nothing written about them yet.' : 'Tap Edit details to add notes.'}</p>}
+      </Fold>
+
+      <Fold section="info" title="Contact info" style={{ marginTop: 18 }}>
       <div className="facts">
         {live.phone && (
           <div><span>Phone</span><b>{ctx.readOnly ? live.phone : <a href={`tel:${telOf(live.phone)}`}>{live.phone}</a>}</b></div>
@@ -1309,8 +1308,7 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
             </b>
           </div>
         ))}
-        {live.notes && <div><span>Notes</span><b style={{ fontWeight: 400, whiteSpace: 'pre-wrap' }}>{live.notes}</b></div>}
-        {!live.phone && !live.email && !where && !shown.length && !live.notes && <p className="note">No contact details yet. Tap Edit details to add them.</p>}
+        {!live.phone && !live.email && !where && !shown.length && <p className="note">No contact details yet. Tap Edit details to add them.</p>}
       </div>
       </Fold>
 
