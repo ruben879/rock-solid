@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { addDays, today, ymd } from '../src/lib/dates.js'
 import { freshQueue } from '../src/lib/todayQueue.js'
-import type { Contact, Profile, Touch } from '../src/lib/model.js'
+import type { Contact, FollowUp, Profile, Touch } from '../src/lib/model.js'
 
 // Same profile fields and the same 400 days of touches the app loads, so the list comes out the same.
 const PROFILE_COLS = 'id, brokerage_id, full_name, email, role, coach_id, tier_days, daily_goal, weekly_goal, card_rule, plan'
@@ -29,11 +29,13 @@ export async function queueFor(db: SupabaseClient, uid: string, day: string): Pr
   const byId = new Map(contacts.map((c) => [c.id, c]))
   if (row && row.day === day) return row.queue.map((id) => byId.get(id)).filter((c): c is Contact => !!c)
   const since = ymd(addDays(today(), -400))
-  const [touches, profile] = await Promise.all([
+  const [touches, profile, followUps] = await Promise.all([
     all<Touch>((a, b) => db.from('touches').select('id, agent_id, contact_id, kind, is_group, note, occurred_on, created_at').eq('agent_id', uid).gte('occurred_on', since).order('occurred_on').range(a, b)),
     db.from('profiles').select(PROFILE_COLS).eq('id', uid).single(),
+    // Open follow-ups (Dec 7, 2026). Before the 0025 SQL is run there are none.
+    all<FollowUp>((a, b) => db.from('follow_ups').select('id, agent_id, brokerage_id, contact_id, due_on, note, done_at, created_at').eq('agent_id', uid).is('done_at', null).order('due_on').range(a, b)).catch(() => [] as FollowUp[]),
   ])
   if (profile.error) throw new Error(profile.error.message)
-  const ids = freshQueue(contacts, touches, profile.data as Profile, row ? { day: row.day, ids: row.ids } : null)
+  const ids = freshQueue(contacts, touches, profile.data as Profile, row ? { day: row.day, ids: row.ids } : null, followUps)
   return ids.map((id) => byId.get(id)!).filter(Boolean)
 }

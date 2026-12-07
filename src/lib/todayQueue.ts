@@ -1,5 +1,6 @@
 import { addDays, parse, today, weekStart, ymd } from './dates.js'
 import { birthdaysToday, dailyFromPeople, rotation, shuffled, type BdayEntry, type Contact, type Profile, type Touch } from './model.js'
+import { dueContactIds, type FollowUp } from './followUps.js'
 
 /*
   The rules that make a day's Today list, in one place so the phone (Today) and the server (the morning nudge)
@@ -59,8 +60,12 @@ export function newDayIds(a: {
   return shuffled([...start, ...poolExcluding(start, size - start.length).map((c) => c.id)], `${agent.id}|${day}`)
 }
 
-/** Is this person on Today done? Birthdays and follow-ups need a touch today (or the card); everyone else, a touch this week. */
-export function doneOnToday(c: Contact, bd: BdayEntry | undefined, isFu: boolean, touches: Touch[], day: string, touchedThisWeek: Set<string>, touchedToday: Set<string>) {
+/**
+ * Is this person on Today done? Birthdays need a touch today (or the card); everyone else, a touch this week.
+ * Someone there for follow-ups (Dec 7, 2026) is done only once none of their follow-ups are still due: a touch
+ * never finishes a follow-up, only its own Done does. `fuStillDue` says whether any open one is due today or earlier.
+ */
+export function doneOnToday(c: Contact, bd: BdayEntry | undefined, isFu: boolean, touches: Touch[], day: string, touchedThisWeek: Set<string>, touchedToday: Set<string>, fuStillDue = false) {
   if (bd) {
     if (bd.kind === 'card') {
       const since = ymd(addDays(parse(bd.on), -10))
@@ -70,23 +75,25 @@ export function doneOnToday(c: Contact, bd: BdayEntry | undefined, isFu: boolean
     }
     return touchedToday.has(c.id)
   }
-  return isFu ? touchedToday.has(c.id) : touchedThisWeek.has(c.id)
+  return isFu ? !fuStillDue : touchedThisWeek.has(c.id)
 }
 
 /**
  * The people still waiting on Today, in Today's order, for a day the phone hasn't built yet.
  * Same steps Today takes on the first open of a day: birthdays (at most half the spots), follow-ups, then the rotation.
  */
-export function freshQueue(allContacts: Contact[], allTouches: Touch[], profile: Profile, last: { day: string; ids: string[] } | null): string[] {
+export function freshQueue(allContacts: Contact[], allTouches: Touch[], profile: Profile, last: { day: string; ids: string[] } | null, followUps: FollowUp[] = []): string[] {
   const { contacts, touches } = todaySphere(allContacts, allTouches)
   const agent = todayAgent(withGoals(profile), contacts)
   const day = ymd(today())
   const full = Math.min(30, Math.max(1, agent.daily_goal || 5))
   const touchedThisWeek = touchedSince(touches, ymd(weekStart()))
   const touchedToday = new Set(touches.filter((t) => !t.is_group && t.occurred_on === day && t.contact_id).map((t) => t.contact_id as string))
-  const bdays = birthdaysToday(contacts, touches).slice(0, Math.max(1, Math.floor(full / 2)))
+  const bdays = birthdaysToday(contacts, touches, followUps).slice(0, Math.max(1, Math.floor(full / 2)))
   const bdIds = bdays.map((e) => e.id)
-  const fuIds = contacts.filter((c) => c.follow_up_on && c.follow_up_on <= day && !(c.skip_until && c.skip_until > day)).map((c) => c.id).filter((id) => !bdIds.includes(id))
+  const fuDue = dueContactIds(followUps, day)
+  // Each person once, however many of their follow-ups are due.
+  const fuIds = contacts.filter((c) => fuDue.has(c.id) && !(c.skip_until && c.skip_until > day)).map((c) => c.id).filter((id) => !bdIds.includes(id))
   const size = Math.max(0, full - bdIds.length)
   let ids = newDayIds({ contacts, touches, agent, touchedThisWeek, top: [...bdIds, ...fuIds], size, day, last })
   if (ids.length > 0 && ids.length < size)
@@ -94,7 +101,7 @@ export function freshQueue(allContacts: Contact[], allTouches: Touch[], profile:
   const byId = new Map(contacts.map((c) => [c.id, c]))
   return [...bdIds, ...fuIds, ...ids].filter((id) => {
     const c = byId.get(id)
-    return c && !doneOnToday(c, bdays.find((e) => e.id === id), fuIds.includes(id), touches, day, touchedThisWeek, touchedToday)
+    return c && !doneOnToday(c, bdays.find((e) => e.id === id), fuIds.includes(id), touches, day, touchedThisWeek, touchedToday, fuDue.has(id))
   })
 }
 

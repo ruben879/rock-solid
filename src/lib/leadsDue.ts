@@ -1,20 +1,17 @@
-// The bubble on the Leads tab (Dec 4, 2026): how many of your leads need you today.
-// A lead needs you when its follow-up date is today or past, and nothing has been logged with them since that date.
-// Logging a touch on or after the date, moving the date forward, clearing it, or moving them to your sphere takes them out.
-// A lead with no follow-up date never counts. No imports beyond types, so it can be tested on its own.
-import type { Contact, Touch } from './model'
+// The bubble on the Leads tab: how many of your leads need you today.
+// Since Dec 7, 2026: a lead counts (once, however many are due) when they have at least one open follow-up due today
+// or earlier. Logging a touch never changes the count; a lead drops out only when every due follow-up is marked done
+// (or the dates move later, the follow-ups are deleted, or the lead moves to the sphere).
+import type { Contact } from './model'
+import { dueContactIds, type FollowUp } from './followUps.js'
 
-type LeadLike = Pick<Contact, 'id' | 'follow_up_on'> & { sphere?: Contact['sphere'] }
-type TouchLike = Pick<Touch, 'contact_id' | 'occurred_on'>
+type LeadLike = Pick<Contact, 'id'> & { sphere?: Contact['sphere'] }
+type FU = Pick<FollowUp, 'contact_id' | 'due_on' | 'done_at'>
 
 /** The leads that need you on `day` (YYYY-MM-DD, the phone's own date). */
-export function dueLeads<C extends LeadLike>(contacts: C[], touches: TouchLike[], day: string): C[] {
-  return contacts.filter((c) => {
-    if (c.sphere !== 'lead') return false
-    const on = c.follow_up_on
-    if (!on || on > day) return false
-    return !touches.some((t) => t.contact_id === c.id && t.occurred_on >= on)
-  })
+export function dueLeads<C extends LeadLike>(contacts: C[], followUps: FU[], day: string): C[] {
+  const due = dueContactIds(followUps, day)
+  return contacts.filter((c) => c.sphere === 'lead' && due.has(c.id))
 }
 
-export const dueLeadCount = (contacts: LeadLike[], touches: TouchLike[], day: string) => dueLeads(contacts, touches, day).length
+export const dueLeadCount = (contacts: LeadLike[], followUps: FU[], day: string) => dueLeads(contacts, followUps, day).length

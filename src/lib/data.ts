@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { supabase } from '../supabase'
 import { addDays, monthStart, today, weekStart, ymd } from './dates'
-import type { BirthdayPlan, Brokerage, Card, Contact, Occasion, Profile, Tally, Tier, Touch, TouchKind } from './model'
+import type { BirthdayPlan, Brokerage, Card, Contact, FollowUp, Occasion, Profile, Tally, Tier, Touch, TouchKind } from './model'
 import { OCCASION_META, cardWithin12Months, fullName, newDatePlans } from './model'
 import type { CheckItem, Existing, MatchField, MatchPlan } from './importer'
 import { compareRow } from './importer'
@@ -79,7 +79,9 @@ export async function loadAgentData(agentIds: string[]): Promise<AgentData> {
   ])
   // Spouse History entries: a missing table (0024 not run yet) just means none.
   const echoes = await fetchAll<SpouseEcho>((a, b) => supabase.from('spouse_echoes').select('id, contact_id, touch_id, kind, occurred_on').in('agent_id', agentIds).gte('occurred_on', since).order('occurred_on').range(a, b)).catch(() => [] as SpouseEcho[])
-  return { contacts, touches, cards, tallies, echoes }
+  // Open follow-ups only (done ones never show). Until the 0025 SQL is run there are none.
+  const followUps = await fetchAll<FollowUp>((a, b) => supabase.from('follow_ups').select('id, agent_id, brokerage_id, contact_id, due_on, note, done_at, created_at').in('agent_id', agentIds).is('done_at', null).order('due_on').range(a, b)).catch(() => [] as FollowUp[])
+  return { contacts, touches, cards, tallies, echoes, followUps }
 }
 
 /** Everything ever logged with one person (the app only keeps the last year or so on the phone). */
@@ -160,20 +162,21 @@ export function useDueLeadCount(agentId: string | null | undefined) {
     const t = setInterval(tick, 60000)
     return () => { document.removeEventListener('visibilitychange', vis); clearInterval(t) }
   }, [])
-  return useMemo(() => (data ? dueLeadCount(data.contacts, data.touches, day) : 0), [data, day])
+  return useMemo(() => (data ? dueLeadCount(data.contacts, data.followUps ?? [], day) : 0), [data, day])
 }
 
 /** Recruits and leads, and their touches, kept out of every client list, queue and count. */
-export interface RecruitData { contacts: Contact[]; touches: Touch[] }
+export interface RecruitData { contacts: Contact[]; touches: Touch[]; followUps: FollowUp[] }
 export function splitSpheres(d: AgentData): { client: AgentData; recruit: RecruitData; lead: RecruitData } {
   const rec = d.contacts.filter((c) => c.sphere === 'recruit'), led = d.contacts.filter((c) => c.sphere === 'lead')
-  if (!rec.length && !led.length) return { client: d, recruit: { contacts: [], touches: [] }, lead: { contacts: [], touches: [] } }
+  const fus = d.followUps ?? []
+  if (!rec.length && !led.length) return { client: { ...d, followUps: fus }, recruit: { contacts: [], touches: [], followUps: [] }, lead: { contacts: [], touches: [], followUps: [] } }
   const recIds = new Set(rec.map((c) => c.id)), leadIds = new Set(led.map((c) => c.id))
   const other = (t: Touch) => !!t.contact_id && (recIds.has(t.contact_id) || leadIds.has(t.contact_id))
   return {
-    client: { ...d, contacts: d.contacts.filter((c) => c.sphere !== 'recruit' && c.sphere !== 'lead'), touches: d.touches.filter((t) => !other(t)) },
-    recruit: { contacts: rec, touches: d.touches.filter((t) => t.contact_id && recIds.has(t.contact_id)) },
-    lead: { contacts: led, touches: d.touches.filter((t) => t.contact_id && leadIds.has(t.contact_id)) },
+    client: { ...d, contacts: d.contacts.filter((c) => c.sphere !== 'recruit' && c.sphere !== 'lead'), touches: d.touches.filter((t) => !other(t)), followUps: fus.filter((f) => !recIds.has(f.contact_id) && !leadIds.has(f.contact_id)) },
+    recruit: { contacts: rec, touches: d.touches.filter((t) => t.contact_id && recIds.has(t.contact_id)), followUps: fus.filter((f) => recIds.has(f.contact_id)) },
+    lead: { contacts: led, touches: d.touches.filter((t) => t.contact_id && leadIds.has(t.contact_id)), followUps: fus.filter((f) => leadIds.has(f.contact_id)) },
   }
 }
 
@@ -278,11 +281,26 @@ export async function skipToNextWeek(c: Contact) {
   await exec(c.agent_id, [{ t: 'update', table: 'contacts', id: c.id, fields: { skip_until: ymd(addDays(weekStart(), 7)) } }])
 }
 
-/** Set (or clear) a follow-up date and note for one person. */
-export async function setFollowUp(c: Contact, on: string | null, note: string | null) {
-  needOnline()
-  const { error } = await supabase.from('contacts').update({ follow_up_on: on, follow_up_note: note }).eq('id', c.id)
-  if (error) throw new Error(/follow_up/.test(error.message) ? 'Follow-ups need the 0012 SQL run in Supabase first.' : error.message)
+// ---------- Follow-ups (Dec 7, 2026): several per person, each open until its own Done is tapped ----------
+// Logging a touch never changes one. They work offline like touches (shown right away, sent when back online).
+const fuErr = (e: unknown) => new Error(/follow_ups/.test((e as Error).message) ? 'Follow-ups need the 0025 SQL run in Supabase first.' : (e as Error).message)
+/** Add a follow-up to someone's list. Returns it. */
+export async function addFollowUp(c: Pick<Contact, 'id' | 'agent_id' | 'brokerage_id'>, due_on: string, note: string | null): Promise<FollowUp> {
+  const f: FollowUp = { id: uuid(), agent_id: c.agent_id, brokerage_id: c.brokerage_id, contact_id: c.id, due_on, note: note?.trim() || null, done_at: null }
+  try { await exec(c.agent_id, [{ t: 'insert', table: 'follow_ups', rows: [{ ...f }] }]) } catch (e) { throw fuErr(e) }
+  return f
+}
+/** Change one follow-up's date and note. Nothing else on the list moves. */
+export async function updateFollowUp(f: FollowUp, due_on: string, note: string | null) {
+  try { await exec(f.agent_id, [{ t: 'update', table: 'follow_ups', id: f.id, fields: { due_on, note: note?.trim() || null } }]) } catch (e) { throw fuErr(e) }
+}
+/** Mark one follow-up done. It stays in the data but never shows again. */
+export async function doneFollowUp(f: FollowUp) {
+  try { await exec(f.agent_id, [{ t: 'update', table: 'follow_ups', id: f.id, fields: { done_at: new Date().toISOString() } }]) } catch (e) { throw fuErr(e) }
+}
+/** Delete one follow-up (that item only). */
+export async function deleteFollowUp(f: FollowUp) {
+  try { await exec(f.agent_id, [{ t: 'delete', table: 'follow_ups', id: f.id }]) } catch (e) { throw fuErr(e) }
 }
 /** How to celebrate a birthday or anniversary on Today: a text on the day, a card a few days early, both, or none. */
 export async function setOccasionPlan(c: Contact, occ: Occasion, plan: BirthdayPlan) {
@@ -301,10 +319,6 @@ export async function setPartner(me: Profile, a: Contact, b: Contact | null, all
     ops.push({ t: 'update', table: 'contacts', id: a.id, fields: { partner_id: b.id } }, { t: 'update', table: 'contacts', id: b.id, fields: { partner_id: a.id } })
   } else ops.push({ t: 'update', table: 'contacts', id: a.id, fields: { partner_id: null } })
   await exec(me.id, ops)
-}
-/** Clears a follow-up once it's done (works offline, sends when back online). */
-export async function clearFollowUp(c: Contact) {
-  await exec(c.agent_id, [{ t: 'update', table: 'contacts', id: c.id, fields: { follow_up_on: null, follow_up_note: null } }])
 }
 
 export type ContactInput = Partial<Omit<Contact, 'id' | 'agent_id' | 'brokerage_id'>> & { first_name: string }
@@ -728,14 +742,16 @@ export async function shareTodayQueue(me: Profile, day: string, ids: string[], q
 
 // ---------- Leads: everyone you run into, kept apart from your Top 100 ----------
 const leadErr = (m: string) => (/sphere|contacts_sphere_check/.test(m) ? 'Leads need the 0024 SQL run in Supabase first.' : m)
-export type LeadInput = Pick<Contact, 'first_name' | 'last_name' | 'phone' | 'email' | 'source' | 'notes'> & Partial<Pick<Contact, 'follow_up_on' | 'follow_up_note'>>
-/** Add or change a lead. Leads never come up on Today and never count toward rocks. */
-export async function saveLead(me: Profile, input: LeadInput, id?: string) {
+export type LeadInput = Pick<Contact, 'first_name' | 'last_name' | 'phone' | 'email' | 'source' | 'notes'>
+/** Add or change a lead. Leads never come up on Today and never count toward rocks. Returns the lead's id. */
+export async function saveLead(me: Profile, input: LeadInput, id?: string): Promise<string> {
   needOnline()
+  const newId = id ?? uuid()
   const r = id
     ? await supabase.from('contacts').update({ ...input, updated_at: new Date().toISOString() }).eq('id', id).eq('sphere', 'lead')
-    : await supabase.from('contacts').insert({ id: uuid(), agent_id: me.id, brokerage_id: me.brokerage_id, sphere: 'lead', tier: 'U', added_on: ymd(today()), prior_touches: 0, last_touch_on: null, skip_until: null, ...input })
+    : await supabase.from('contacts').insert({ id: newId, agent_id: me.id, brokerage_id: me.brokerage_id, sphere: 'lead', tier: 'U', added_on: ymd(today()), prior_touches: 0, last_touch_on: null, skip_until: null, ...input })
   if (r.error) throw new Error(leadErr(r.error.message))
+  return newId
 }
 /** A lead joins My Sphere (Top 100) as "Needs a tag", so Today can pick them up. */
 export async function moveLeadToSphere(c: Contact) {

@@ -30,7 +30,9 @@ export function todayParts(offsetDays = 0) {
 type Plan = 'text' | 'card' | 'both' | 'none'
 type Contact = {
   agent_id: string; first_name: string; last_name: string; birthday: string | null; home_anniversary: string | null; wedding_anniversary?: string | null
-  birthday_plan?: Plan | null; home_plan?: Plan | null; wedding_plan?: Plan | null; follow_up_on?: string | null
+  birthday_plan?: Plan | null; home_plan?: Plan | null; wedding_plan?: Plan | null
+  /** Dates of this person's open follow-ups (a "remind me on the day" choice for one year is kept as one). */
+  remind_on?: string[]
 }
 const name = (c: Contact) => `${c.first_name} ${c.last_name}`.trim()
 // Dates saved without a year use 1904 as a placeholder: no year count for those.
@@ -43,7 +45,7 @@ const years = (date: string, year: number) => (date.startsWith('1904') ? 0 : yea
 export function linesFor(cs: Contact[], md: string, year: number, kind: 'day' | 'card' = 'day') {
   const ok = (p: Plan | null | undefined, on: string, c: Contact) => {
     const plan = p ?? 'text'
-    return kind === 'card' ? plan === 'card' || plan === 'both' : plan === 'text' || plan === 'both' || c.follow_up_on === on
+    return kind === 'card' ? plan === 'card' || plan === 'both' : plan === 'text' || plan === 'both' || !!c.remind_on?.includes(on)
   }
   const out: string[] = []
   for (const c of cs) {
@@ -91,11 +93,15 @@ export default async function handler(req: Req, res: Res) {
     const users = [...new Set(subs.map((s) => s.user_id))]
     const { data: contacts, error: cErr } = await db.from('contacts').select('*').in('agent_id', users)
     if (cErr) throw new Error(cErr.message)
+    // Open follow-ups only (since Dec 7, 2026 they live in their own table). Before the 0025 SQL, there are none.
+    const { data: fus } = await db.from('follow_ups').select('contact_id, due_on').in('agent_id', users).is('done_at', null)
+    const remind = new Map<string, string[]>()
+    for (const f of (fus ?? []) as { contact_id: string; due_on: string }[]) remind.set(f.contact_id, [...(remind.get(f.contact_id) ?? []), f.due_on])
     const byAgent = new Map<string, Contact[]>()
     // Recruits live in the broker's Recruiting views only; their dates stay out of client reminders.
-    for (const c of ((contacts ?? []) as (Contact & { sphere?: string })[]).filter((x) => x.sphere !== 'recruit' && x.sphere !== 'lead')) {
+    for (const c of ((contacts ?? []) as (Contact & { id: string; sphere?: string })[]).filter((x) => x.sphere !== 'recruit' && x.sphere !== 'lead')) {
       if (!byAgent.has(c.agent_id)) byAgent.set(c.agent_id, [])
-      byAgent.get(c.agent_id)!.push(c)
+      byAgent.get(c.agent_id)!.push({ ...c, remind_on: remind.get(c.id) ?? [] })
     }
 
     let sent = 0
