@@ -1,15 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { consentLine, INACTIVE, thanksLine, TOKEN_RE } from '../lib/entryPage'
+import { checkEntry, consentLine, INACTIVE, RULES_LINE, thanksLine, TOKEN_RE, type EntryErrors } from '../lib/entryPage'
 
 // The public entry page (/enter/<token>). No sign-in. Talks only to /api/enter: nothing here reaches the database directly.
+// Three fields since Dec 10, 2026: full name, phone (both required), email (optional). No mailing address.
 type Info = { brokerage: string; logo: string | null; agent: string; first: string; label: string }
-type Form = { name: string; email: string; phone: string; street: string; city: string; state: string; zip: string; website: string }
-const EMPTY: Form = { name: '', email: '', phone: '', street: '', city: '', state: '', zip: '', website: '' }
+type Form = { name: string; phone: string; email: string; website: string }
+const EMPTY: Form = { name: '', phone: '', email: '', website: '' }
 
 export function EntryPage({ token }: { token: string }) {
   const [info, setInfo] = useState<Info | 'inactive' | 'offline' | null>(null)
   const [f, setF] = useState<Form>(EMPTY)
-  const [err, setErr] = useState<{ name?: string; reach?: string; send?: string }>({})
+  const [err, setErr] = useState<EntryErrors & { send?: string }>({})
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(false)
 
@@ -21,26 +22,29 @@ export function EntryPage({ token }: { token: string }) {
   }, [token])
   useEffect(() => { if (info && typeof info === 'object') document.title = info.label }, [info])
 
-  const set = (k: keyof Form) => (e: { target: { value: string } }) => { setF((x) => ({ ...x, [k]: e.target.value })); setErr({}) }
+  // Typing in a field clears only that field's note; nothing anyone typed is ever cleared.
+  const set = (k: keyof Form) => (e: { target: { value: string } }) => { setF((x) => ({ ...x, [k]: e.target.value })); setErr((x) => ({ ...x, [k]: undefined, send: undefined })) }
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    const name = f.name.trim(), email = f.email.trim(), phone = f.phone.replace(/\D/g, '')
-    const bad: typeof err = {}
-    if (!name) bad.name = 'Please add your name.'
-    if (!email && !phone) bad.reach = 'Please add an email or a phone number so we can reach you.'
-    if (bad.name || bad.reach) { setErr(bad); return }
+    const { errors, ok } = checkEntry(f)
+    if (!ok) { setErr(errors); focusFirst(errors); return }
     setBusy(true)
     try {
-      const r = await fetch('/api/enter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, ...f }) })
+      const r = await fetch('/api/enter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, name: f.name, phone: f.phone, email: f.email, website: f.website }) })
       if (r.status === 404) { setInfo('inactive'); return }
       const b = await r.json().catch(() => ({}))
       if (r.ok && b.ok) { setDone(true); window.scrollTo({ top: 0 }) }
-      else if (r.status === 400) setErr(/name/i.test(b.error ?? '') ? { name: b.error } : { reach: b.error })
+      else if (r.status === 400 && b.errors) { setErr(b.errors); focusFirst(b.errors) }
       else setErr({ send: b.error || "Couldn't send that. Please try again." })
     } catch {
       setErr({ send: "Couldn't send that. Check your connection and try again." })
     } finally { setBusy(false) }
+  }
+
+  function focusFirst(e: EntryErrors) {
+    const k = (['name', 'phone', 'email'] as const).find((x) => e[x])
+    if (k) document.getElementById(`f-${k}`)?.focus()
   }
 
   if (info === null) return <Frame><p className="muted">Loading…</p></Frame>
@@ -61,24 +65,17 @@ export function EntryPage({ token }: { token: string }) {
       {head}
       <form className="card enter-card" onSubmit={submit} noValidate>
         <label className="field"><span>Full name</span>
-          <input value={f.name} onChange={set('name')} autoComplete="name" required aria-invalid={!!err.name} aria-describedby={err.name ? 'e-name' : undefined} />
+          <input id="f-name" name="name" value={f.name} onChange={set('name')} autoComplete="name" autoCapitalize="words" enterKeyHint="next" required aria-invalid={!!err.name} aria-describedby={err.name ? 'e-name' : undefined} />
           {err.name && <small id="e-name" className="error">{err.name}</small>}
         </label>
-        <label className="field"><span>Email</span>
-          <input type="email" inputMode="email" value={f.email} onChange={set('email')} autoComplete="email" aria-invalid={!!err.reach} />
-        </label>
         <label className="field"><span>Phone</span>
-          <input type="tel" inputMode="tel" value={f.phone} onChange={set('phone')} autoComplete="tel" aria-invalid={!!err.reach} aria-describedby={err.reach ? 'e-reach' : undefined} />
-          {err.reach && <small id="e-reach" className="error">{err.reach}</small>}
+          <input id="f-phone" name="phone" type="tel" inputMode="tel" value={f.phone} onChange={set('phone')} autoComplete="tel" enterKeyHint="next" required aria-invalid={!!err.phone} aria-describedby={err.phone ? 'e-phone' : undefined} />
+          {err.phone && <small id="e-phone" className="error">{err.phone}</small>}
         </label>
-        <label className="field"><span>Mailing street address</span>
-          <input value={f.street} onChange={set('street')} autoComplete="address-line1" />
+        <label className="field"><span>Email (optional)</span>
+          <input id="f-email" name="email" type="email" inputMode="email" value={f.email} onChange={set('email')} autoComplete="email" autoCapitalize="none" spellCheck={false} enterKeyHint="done" aria-invalid={!!err.email} aria-describedby={err.email ? 'e-email' : undefined} />
+          {err.email && <small id="e-email" className="error">{err.email}</small>}
         </label>
-        <div className="enter-row">
-          <label className="field enter-city"><span>City</span><input value={f.city} onChange={set('city')} autoComplete="address-level2" /></label>
-          <label className="field enter-st"><span>State</span><input value={f.state} onChange={set('state')} autoComplete="address-level1" /></label>
-          <label className="field enter-zip"><span>ZIP</span><input value={f.zip} onChange={set('zip')} autoComplete="postal-code" inputMode="numeric" /></label>
-        </div>
         {/* Left empty by people; bots fill it in. */}
         <div className="enter-hp" aria-hidden="true">
           <label>Website<input tabIndex={-1} autoComplete="off" value={f.website} onChange={set('website')} name="website" /></label>
@@ -86,6 +83,7 @@ export function EntryPage({ token }: { token: string }) {
         <p className="note enter-consent">{consentLine(info.first)}</p>
         {err.send && <p className="error" role="alert">{err.send}</p>}
         <button className="btn primary big" disabled={busy}>{busy ? 'Sending…' : 'Enter'}</button>
+        <p className="enter-rules">{RULES_LINE}</p>
       </form>
     </Frame>
   )
