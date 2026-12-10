@@ -2,10 +2,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { admin } from './_push.js'
 import { matchRows, toEntryRow, type CheckItem, type Existing } from '../src/lib/matching.js'
-import { agentName, consentLine, TOKEN_RE } from '../src/lib/entryPage.js'
+import { agentName, checkEntry, consentLine, TOKEN_RE } from '../src/lib/entryPage.js'
 
 // The hosted entry page's server side. Public: anyone with an agent's link can call it.
-// GET  /api/enter?token=…  → what the page shows (brokerage, agent first name + last initial, label). No ids, no emails.
+// GET  /api/enter?token=…  → what the page shows (brokerage, agent's full name, label). No ids, no emails.
 // POST /api/enter          → one entry. Stored in entry_submissions first, then matched with the same engine as the
 //                            Entry form import, owned by the page's agent. Nothing from the request goes straight to contacts.
 
@@ -41,9 +41,15 @@ export default async function handler(req: Req, res: Res) {
     if (!page) return res.status(404).json({ inactive: true })
     // Honeypot: people never see this field, so anything in it is a bot. Same thank-you, nothing stored.
     if (str(body.website)) return res.status(200).json({ ok: true })
-    const f = { name: str(body.name, 120), email: str(body.email, 200), phone: str(body.phone, 40), street: str(body.street), city: str(body.city, 80), state: str(body.state, 40), zip: str(body.zip, 20) }
-    if (!f.name) return res.status(400).json({ error: 'Please add your name.' })
-    if (!toEntryRow(1, f)) return res.status(400).json({ error: 'Please add an email or a phone number so we can reach you.' })
+    // Three fields since Dec 10, 2026: name and phone required, email optional. The form no longer asks for a mailing
+    // address, and any street/city/state/zip a crafted request sends is ignored (never stored, never matched on).
+    // Same rules as the page, checked again here; the page is manners, this is the truth.
+    const check = checkEntry({ name: str(body.name, 120), phone: str(body.phone, 40), email: str(body.email, 200) })
+    if (!check.ok) {
+      const [field, error] = Object.entries(check.errors)[0]
+      return res.status(400).json({ error, field, errors: check.errors })
+    }
+    const f = check.ok
 
     // 5 entries an hour from one connection. Past that: the same thank-you, nothing stored.
     const ipHash = hashIp(clientIp(req))
@@ -55,7 +61,7 @@ export default async function handler(req: Req, res: Res) {
     const { data: p } = await db.from('profiles').select('full_name').eq('id', page.agent_id).maybeSingle()
     const ins = await db.from('entry_submissions').insert({
       id: randomUUID(), brokerage_id: page.brokerage_id, agent_id: page.agent_id, label: page.label,
-      full_name: f.name, email: f.email || null, phone: f.phone || null, street: f.street || null, city: f.city || null, state: f.state || null, zip: f.zip || null,
+      full_name: f.name, email: f.email || null, phone: f.phone, street: null, city: null, state: null, zip: null,
       consent: true, consent_text: consentLine(agentName((p as { full_name: string | null } | null)?.full_name).first), ip_hash: ipHash,
     })
     if (ins.error) throw new Error(ins.error.message)

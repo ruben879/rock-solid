@@ -6,30 +6,41 @@ import { isOnline, onPending, pendingCount } from './lib/offline'
 
 // ---------- Toasts ----------
 type ToastAction = { label: string; run: () => void }
-const ToastCtx = createContext<(msg: string, action?: ToastAction) => void>(() => {})
+/** error: spoken right away (assertive). ms: how long it stays (an action like Undo stays at least 6 seconds). */
+type ToastOpts = { error?: boolean; ms?: number }
+const ToastCtx = createContext<(msg: string, action?: ToastAction, opts?: ToastOpts) => void>(() => {})
 export const useToast = () => useContext(ToastCtx)
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [msg, setMsg] = useState('')
   const [action, setAction] = useState<ToastAction | null>(null)
+  const [error, setError] = useState(false)
   const timer = useRef<number | undefined>(undefined)
-  const show = useCallback((m: string, a?: ToastAction) => {
+  // A new toast replaces the old one.
+  const show = useCallback((m: string, a?: ToastAction, o?: ToastOpts) => {
     setMsg(m)
     setAction(a ?? null)
+    setError(!!o?.error)
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => { setMsg(''); setAction(null) }, Math.max(a ? 6000 : 2600, m.length * 60))
+    timer.current = window.setTimeout(() => { setMsg(''); setAction(null) }, o?.ms ?? Math.max(a ? 6000 : 2600, m.length * 60))
   }, [])
   return (
     <ToastCtx.Provider value={show}>
       {children}
-      {msg && (
-        <div className="toast" role="status">
-          {msg}
-          {action && (
-            <button className="toast-act" onClick={() => { const a = action; setMsg(''); setAction(null); a.run() }}>{action.label}</button>
-          )}
-        </div>
-      )}
+      {/* The live regions are always on the page, so what lands in them is read out (politely; errors right away). */}
+      <div className="toast-live" aria-live="polite" role="status">
+        {msg && !error && (
+          <div className="toast">
+            {msg}
+            {action && (
+              <button className="toast-act" onClick={() => { const a = action; setMsg(''); setAction(null); a.run() }}>{action.label}</button>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="toast-live" aria-live="assertive" role="alert">
+        {msg && error && <div className="toast toast-err">{msg}{action && <button className="toast-act" onClick={() => { const a = action; setMsg(''); setAction(null); a.run() }}>{action.label}</button>}</div>}
+      </div>
     </ToastCtx.Provider>
   )
 }

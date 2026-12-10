@@ -94,7 +94,11 @@ export function AgentWorkspace(props: { me: Profile; agent: Profile; brokerage: 
 
 function useAgentData1(id: string) {
   const ids = useMemo(() => [id], [id])
-  return api.useAgentData(ids)
+  const r = api.useAgentData(ids)
+  // A New person whose Remove is waiting out its Undo window is gone from every list and count on the phone.
+  const held = api.useHeldRemovals()
+  const data = useMemo(() => (r.data && held.size ? { ...r.data, contacts: r.data.contacts.filter((c) => !held.has(c.id)) } : r.data), [r.data, held])
+  return { ...r, data }
 }
 
 /** Older tiers that now behave like the three we use. */
@@ -3169,59 +3173,107 @@ function EntryPageSheet({ ctx, pendingBatches, pendingChecks, onClose, onReview,
   )
 }
 
-/** New people from one import: Keep (A or B) or Remove each one. The list empties as you work it. */
+/**
+ * New people from one import: Add to sphere (A or B), Keep as lead, or Remove each one. The list empties as you work it.
+ * Dec 10, 2026: every action fits a phone in whole words, says what it did and to whom, and Remove has Undo.
+ */
 function NewPeopleSheet({ ctx, batchId, onClose }: { ctx: Ctx; batchId: string; onClose: () => void }) {
   const toast = useToast()
   const [rec, setRec] = useState<api.ImportRecord | null>(null)
   const [asking, setAsking] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [allLeads, setAllLeads] = useState(false)
+  // After someone leaves the list, focus moves to whoever now sits in their spot (or the heading when it's empty).
+  const [focusAt, setFocusAt] = useState<number | null>(null)
   useEffect(() => { api.loadImport(batchId).then(setRec).catch(() => {}) }, [batchId])
   const people = ctx.data.contacts.filter((c) => c.import_batch_id === batchId).sort((a, b) => fullName(a).localeCompare(fullName(b)))
   const label = rec?.source_label ?? people[0]?.source ?? 'Import'
-  async function keep(ids: string[], tier: 'A' | 'B') {
+  useEffect(() => {
+    if (focusAt === null) return
+    const el = document.querySelector<HTMLElement>(`[data-newrow="${Math.min(focusAt, people.length - 1)}"] button`) ?? document.getElementById('newpeople-h')
+    el?.focus()
+    setFocusAt(null)
+  }, [focusAt, people.length])
+  const failed = (who: string) => toast(`That didn't go through, so ${who} is still here. Please try again.`, undefined, { error: true })
+  const at = (c: Contact) => people.findIndex((x) => x.id === c.id)
+
+  async function keep(ids: string[], tier: 'A' | 'B', c?: Contact) {
     setBusy(true)
-    try { await api.keepNewPeople(ids, tier); await ctx.reload(); setAsking(null); if (ids.length > 1) toast(`${ids.length} kept as ${tier}.`) } catch (e) { toast((e as Error).message) }
+    const i = c ? at(c) : 0
+    try {
+      await api.keepNewPeople(ids, tier); await ctx.reload(); setAsking(null)
+      toast(c ? `Added ${fullName(c)} to your sphere as ${tier}.` : `Added all ${ids.length} to your sphere as ${tier}.`)
+      setFocusAt(i)
+    } catch { failed(c ? fullName(c) : 'everyone') }
     setBusy(false)
   }
   async function asLead(c: Contact) {
     setBusy(true)
-    try { await api.keepNewPeopleAsLeads([c.id]); await ctx.reload(); toast(`${fullName(c)} kept as a lead. Find them in Leads.`) } catch (e) { toast((e as Error).message) }
+    const i = at(c)
+    try { await api.keepNewPeopleAsLeads([c.id]); await ctx.reload(); toast(`Kept ${fullName(c)} as a lead.`); setFocusAt(i) } catch { failed(fullName(c)) }
     setBusy(false)
   }
-  async function remove(c: Contact) {
+  // Keep all as leads (Dec 10, 2026): everyone still in this review goes to Leads at once, after one confirm.
+  async function keepAllAsLeads(ids: string[]) {
     setBusy(true)
-    try { await api.removeNewPerson(c.id); await ctx.reload(); toast(`${fullName(c)} removed.`) } catch (e) { toast((e as Error).message) }
+    try { await api.keepNewPeopleAsLeads(ids); await ctx.reload(); setAllLeads(false); toast(ids.length === 1 ? 'Kept 1 as a lead.' : `Kept all ${ids.length} as leads.`); setFocusAt(0) } catch { failed('everyone') }
     setBusy(false)
+  }
+  // Remove: gone from the list right away, with Undo for a few seconds. The delete itself waits until Undo has passed.
+  function remove(c: Contact) {
+    const name = fullName(c), i = at(c)
+    api.removeNewPersonHeld(c.id, async (err) => {
+      if (err) { toast(`Couldn't remove ${name}, so they're still in review. Please try again.`, undefined, { error: true }); return }
+      await ctx.reload().catch(() => {})
+    })
+    setFocusAt(i)
+    toast(`Removed ${name}.`, { label: 'Undo', run: () => { if (api.undoRemoveNewPerson(c.id)) toast(`${name} is back in review.`) } }, { ms: api.UNDO_MS })
   }
   return (
     <Sheet label="New people" onClose={onClose}>
-      <h3>New people</h3>
-      <p className="note">{label} · {people.length} to review</p>
+      <h3 id="newpeople-h" tabIndex={-1}>New people</h3>
+      <p className="note newlabel">{label} · {people.length} to review</p>
       {people.length === 0 ? (
-        <div className="card empty" style={{ marginTop: 12 }}><p>All reviewed. Everyone you added is in your sphere, and leads are in Leads.</p></div>
+        <div className="card empty" style={{ marginTop: 12 }} role="status"><p><b>All caught up. Nobody waiting.</b> Everyone you added is in your sphere, and leads are in Leads.</p></div>
       ) : (
         <>
-          <button className="btn block" style={{ marginTop: 12 }} disabled={busy} onClick={() => keep(people.map((c) => c.id), 'B')}>Add all to sphere as B</button>
+          <div className="newall" role="group" aria-label="Everyone in this review">
+            <button className="btn" disabled={busy || allLeads} onClick={() => keep(people.map((c) => c.id), 'B')}>Add all to sphere as B</button>
+            <button className="btn" disabled={busy || allLeads} onClick={() => setAllLeads(true)}>Keep all as leads</button>
+          </div>
+          {allLeads && (
+            <div className="warn stack" role="alertdialog" aria-label="Keep all as leads" style={{ marginTop: 10 }}>
+              <span>{people.length === 1 ? 'Keep this 1 as a lead?' : `Keep all ${people.length} as leads?`} They will live in Leads, out of Today. You can move anyone to your sphere later.</span>
+              <span className="newconfirm">
+                <button className="btn primary" disabled={busy} onClick={() => keepAllAsLeads(people.map((c) => c.id))}>{people.length === 1 ? 'Keep as lead' : `Keep all ${people.length} as leads`}</button>
+                <button className="btn ghost" disabled={busy} onClick={() => setAllLeads(false)}>Cancel</button>
+              </span>
+            </div>
+          )}
           <div className="newlist">
-            {people.map((c) => (
-              <div key={c.id} className="newrow">
-                <div className="nm"><b>{fullName(c)}</b><small>{[c.email || c.phone, c.city].filter(Boolean).join(' · ')}</small></div>
-                {asking === c.id ? (
-                  <div className="newacts">
-                    <button className="btn primary" disabled={busy} onClick={() => keep([c.id], 'A')}>A</button>
-                    <button className="btn primary" disabled={busy} onClick={() => keep([c.id], 'B')}>B</button>
-                    <button className="btn ghost" onClick={() => setAsking(null)}>×</button>
-                  </div>
-                ) : (
-                  <div className="newacts">
-                    {/* Entries: into the sphere (picks A or B, then Today can bring them up) or kept as a lead (Dec 3, 2026). */}
-                    <button className="btn" disabled={busy} onClick={() => setAsking(c.id)}>Add to sphere</button>
-                    <button className="btn" disabled={busy} onClick={() => asLead(c)}>Keep as lead</button>
-                    <button className="btn ghost" disabled={busy} onClick={() => remove(c)}>Remove</button>
-                  </div>
-                )}
-              </div>
-            ))}
+            {people.map((c, i) => {
+              const name = fullName(c)
+              return (
+                <div key={c.id} className="newrow" data-newrow={i}>
+                  <div className="nm"><b>{name}</b><small>{[c.email || c.phone, c.city].filter(Boolean).join(' · ')}</small></div>
+                  {asking === c.id ? (
+                    <div className="newacts" role="group" aria-label={`Add ${name} to your sphere as`}>
+                      <button className="btn primary" disabled={busy} aria-label={`Add ${name} as A`} onClick={() => keep([c.id], 'A', c)}>A</button>
+                      <button className="btn primary" disabled={busy} aria-label={`Add ${name} as B`} onClick={() => keep([c.id], 'B', c)}>B</button>
+                      <button className="btn ghost" aria-label={`Cancel adding ${name}`} onClick={() => setAsking(null)}>Cancel</button>
+                    </div>
+                  ) : (
+                    <div className="newacts">
+                      {/* Entries: into the sphere (picks A or B, then Today can bring them up) or kept as a lead (Dec 3, 2026). */}
+                      <button className="btn" disabled={busy} aria-label={`Add ${name} to your sphere`} onClick={() => setAsking(c.id)}>Add to sphere</button>
+                      <button className="btn" disabled={busy} aria-label={`Keep ${name} as a lead`} onClick={() => asLead(c)}>Keep as lead</button>
+                      <span className="newbreak" aria-hidden="true" />
+                      <button className="btn ghost newremove" disabled={busy} aria-label={`Remove ${name}`} onClick={() => remove(c)}>Remove</button>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         </>
       )}
