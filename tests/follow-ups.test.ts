@@ -90,3 +90,13 @@ test('a "remind me on the day" birthday choice is an open follow-up on that day;
   assert.ok(!birthdaysToday([kim], [], [done(remind)]).some((e) => e.kind === 'day'))
   assert.ok(!birthdaysToday([kim], [], []).some((e) => e.kind === 'day'))
 })
+
+test('a real follow-up on the birthday is not a skipped card; Skip adds its own, and the card prompt goes', () => {
+  const bday = D(4).replace(/^\d{4}/, '1980')
+  const rae = C('rae', { birthday: bday, birthday_plan: 'card' })
+  const real = F('rae', D(4), "Bring the Hendersons' closing binder")
+  assert.ok(birthdaysToday([rae], [], [real]).some((e) => e.kind === 'card'), 'the card prompt still shows with only the real one there')
+  const skip = F('rae', D(4), 'No card this year. Wish them a happy birthday.')
+  assert.ok(!birthdaysToday([rae], [], [real, skip]).some((e) => e.kind === 'card'), 'with a skip of its own beside it, no card prompt')
+  assert.equal(openOn([real, skip], 'rae', D(4)).length, 2, 'both stay, the real note untouched')
+})

@@ -454,10 +454,9 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
     const o = bd.occ ?? 'birthday'
     try {
       const note = `${SKIP_CARD_NOTE} ${o === 'birthday' ? 'Wish them a happy birthday.' : o === 'home' ? 'Happy home anniversary.' : 'Happy anniversary.'}`
-      // A "remind me on the day" already on that date becomes this one, so the day doesn't get two.
-      const same = openOn(data.followUps, c.id, bd.on)[0]
-      if (same) await api.updateFollowUp(same, bd.on, note)
-      else await api.addFollowUp(c, bd.on, note)
+      // Skip adds its own follow-up and never changes one that's already there (Dec 10, 2026: a real follow-up that
+      // happens to sit on the birthday keeps its note). Tapping Skip twice doesn't add a second skip.
+      if (!openOn(data.followUps, c.id, bd.on).some((f) => f.note === note)) await api.addFollowUp(c, bd.on, note)
       await ctx.reload()
       toast(daysBetween(today(), parse(bd.on)) <= 0
         ? `No card this time. ${c.first_name || fullName(c)} stays on Today for a text.`
