@@ -1,4 +1,6 @@
 import { addDays, daysBetween, parse, today, weekStart, ymd } from './dates.js'
+import { openOn, type FollowUp } from './followUps.js'
+export type { FollowUp } from './followUps.js'
 
 export type Role = 'agent' | 'coach' | 'broker'
 export type Tier = 'A' | 'B' | 'C' | 'D' | 'U'
@@ -58,9 +60,8 @@ export interface Contact {
   added_on: string
   last_touch_on: string | null
   skip_until: string | null
-  /** A follow-up the agent set: this person shows up on Today on this date, with the note. */
-  follow_up_on?: string | null
-  follow_up_note?: string | null
+  // Follow-ups live in their own table since Dec 7, 2026 (see followUps.ts). The old follow_up_on / follow_up_note
+  // columns are still in the database but the app no longer reads or writes them.
   /** How to celebrate their birthday: text on the day (default), a card a few days early, both, or none. */
   birthday_plan?: BirthdayPlan | null
   home_plan?: BirthdayPlan | null
@@ -455,24 +456,26 @@ export function yearsOn(c: Contact, o: Occasion, on: string) {
 
 /** A follow-up note that means "no card this year, just remind me on the day". */
 export const SKIP_CARD_NOTE = 'No card this year.'
-const skippedCard = (c: Contact, on: string) => c.follow_up_on === on && !!c.follow_up_note?.startsWith(SKIP_CARD_NOTE)
+// A birthday or anniversary choice made for one year is kept as an open follow-up on that day.
+const remindOn = (c: Contact, on: string, fus: FollowUp[]) => openOn(fus, c.id, on).length > 0
+const skippedCard = (c: Contact, on: string, fus: FollowUp[]) => openOn(fus, c.id, on).some((f) => !!f.note?.startsWith(SKIP_CARD_NOTE))
 
 export type BdayEntry = { id: string; kind: 'day' | 'card'; on: string; occ?: Occasion; also?: Occasion[] }
 
 /** Is a birthday or anniversary entry still right for this person? (The date or the choice may have changed since.) */
-export function entryStillValid(c: Contact, e: BdayEntry) {
+export function entryStillValid(c: Contact, e: BdayEntry, fus: FollowUp[] = []) {
   const occ = e.occ ?? 'birthday'
   const d = nextOccasion(c[OCCASION_META[occ].field])
   if (!d || ymd(d) !== e.on) return false
   if (c.skip_until && c.skip_until > ymd(today())) return false
   const plan = planOf(c, occ)
-  return e.kind === 'card' ? (plan === 'card' || plan === 'both') && !skippedCard(c, e.on) : plan === 'text' || plan === 'both' || c.follow_up_on === e.on
+  return e.kind === 'card' ? (plan === 'card' || plan === 'both') && !skippedCard(c, e.on, fus) : plan === 'text' || plan === 'both' || remindOn(c, e.on, fus)
 }
 /**
  * Who has a birthday or anniversary to celebrate today: day-of texts (plan text or both, or a "remind me on the day"
  * follow-up), and card prompts 5 to 3 days before (plan card or both) until a card is logged.
  */
-export function birthdaysToday(contacts: Contact[], touches: Touch[]): BdayEntry[] {
+export function birthdaysToday(contacts: Contact[], touches: Touch[], fus: FollowUp[] = []): BdayEntry[] {
   const now = today()
   const t = ymd(now)
   const out: BdayEntry[] = []
@@ -487,10 +490,10 @@ export function birthdaysToday(contacts: Contact[], touches: Touch[]): BdayEntry
       const plan = planOf(c, occ)
       // Day-of: on the day, and after it until they've been reached (a happy belated text).
       const reached = touches.some((x) => x.contact_id === c.id && !x.is_group && x.occurred_on >= on)
-      const dayOk = plan === 'text' || plan === 'both' || c.follow_up_on === on
+      const dayOk = plan === 'text' || plan === 'both' || remindOn(c, on, fus)
       if (dayOk && (left === 0 || (left < 0 && !reached))) mine.push({ id: c.id, kind: 'day', on, occ })
       // Card: from 5 days before until a card is logged or skipped, even after the day (a belated card).
-      if (left <= CARD_EARLY.from && (plan === 'card' || plan === 'both') && !skippedCard(c, on)) {
+      if (left <= CARD_EARLY.from && (plan === 'card' || plan === 'both') && !skippedCard(c, on, fus)) {
         const since = ymd(addDays(d, -10))
         const sent = touches.some((x) => x.contact_id === c.id && !x.is_group && x.kind === 'card' && x.occurred_on >= since)
         // Once the day has come, reaching them any way (a text on the day, a call) settles it too.

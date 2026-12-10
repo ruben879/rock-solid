@@ -5,6 +5,7 @@ import type { BdayEntry, BirthdayPlan, Occasion, Brokerage, Card, Contact, Heat,
 import { doneOnToday, newDayIds } from '../lib/todayQueue'
 import type { SpouseEcho } from '../lib/offline'
 import { isFoldOpen, setFoldOpen, notesPreview, NO_NOTES, type FoldSection } from '../lib/fold'
+import { dueContactIds, dueFor, openFor, openOn, type FollowUp } from '../lib/followUps'
 import {
   HEAT_NAME, KIND_LABEL, TIERS, TIER_NAMES, cardCoverage, cardWithin12Months, rotation, shuffled, dailyFromPeople, dailyForPeople, fullName, heat, score, signal, suggestKind, telOf, tierDays, touchCounts,
   planNumbers, canRecruit, coupleName, birthdaysToday, entryStillValid, SKIP_CARD_NOTE, planOf, NEW_DATE_PLAN, newDatePlans, yearsOn, OCCASION_META, OCCASION_LIST, hasYear, NO_YEAR,
@@ -63,22 +64,14 @@ export function AgentWorkspace(props: { me: Profile; agent: Profile; brokerage: 
     store.set(`rs-cardfix1-${props.me.id}`, true)
     api.repairPlainCards(props.me, data.touches, data.cards, data.contacts).then((n) => { if (n) reload() }).catch(() => store.set(`rs-cardfix1-${props.me.id}`, false))
   }, [own, data, props.me, reload])
-  // A follow-up is done once you've touched that person on or after its date.
-  useEffect(() => {
-    if (!own || !data) return
-    const t = ymd(today())
-    for (const c of data.contacts) {
-      if (!c.follow_up_on || c.follow_up_on > t) continue
-      if (data.touches.some((x) => x.contact_id === c.id && !x.is_group && x.occurred_on >= c.follow_up_on!)) api.clearFollowUp(c).then(() => reload()).catch(() => {})
-    }
-  }, [own, data, reload])
+  // (Until Dec 7, 2026 a touch on or after a follow-up's date cleared it here. Retired: a touch never changes a follow-up.)
   if (error) return <p className="error" style={{ marginTop: 24 }}>Couldn't load your list: {error}. Pull down to refresh.</p>
   if (!data) return <p className="muted" style={{ marginTop: 24 }}>Loading…</p>
   const agent = auto && fromPeople ? { ...props.agent, daily_goal: fromPeople, weekly_goal: fromPeople * 5 } : props.agent
   const ctx: Ctx = { ...props, agent, data, reload, goal: props.brokerage?.settings?.touch_goal ?? 36 }
   const canRec = own && canRecruit(props.me, props.brokerage)
   const counts = { client: clientDue, recruit: agentsDue }
-  const rc: RCtx = { me: props.me, recruits: recruits ?? { contacts: [], touches: [] }, reload }
+  const rc: RCtx = { me: props.me, recruits: recruits ?? { contacts: [], touches: [], followUps: [] }, reload }
   return (
     <>
       {props.tab === 'week' && (canRec && sToday === 'recruit'
@@ -141,10 +134,12 @@ function useBatch(ctx: Ctx) {
   const fuKey = `rs-fu-${agent.id}-${day}`
   const fuIds = useMemo(() => {
     const seen = store.get<string[]>(fuKey, [])
-    const due = data.contacts.filter((c) => c.follow_up_on && c.follow_up_on <= day && !(c.skip_until && c.skip_until > day)).map((c) => c.id)
+    // Each person once, however many of their open follow-ups are due.
+    const dueIds = dueContactIds(data.followUps, day)
+    const due = data.contacts.filter((c) => dueIds.has(c.id) && !(c.skip_until && c.skip_until > day)).map((c) => c.id)
     const have = new Set(data.contacts.map((c) => c.id))
     return [...new Set([...seen, ...due])].filter((id) => have.has(id))
-  }, [data.contacts, day, fuKey])
+  }, [data.contacts, data.followUps, day, fuKey])
   useEffect(() => { if (!readOnly) store.set(fuKey, fuIds) }, [fuIds, fuKey, readOnly])
 
   // Birthdays go first. They take at most half of today's spots, so they never crowd out everyone else;
@@ -153,12 +148,12 @@ function useBatch(ctx: Ctx) {
   const bdAll = useMemo(() => {
     // Keep today's entries (so a done one stays checked off), but drop any whose date or choice changed.
     const byId = new Map(data.contacts.map((c) => [c.id, c]))
-    const fresh = birthdaysToday(data.contacts, data.touches)
-    const seen = store.get<BdayEntry[]>(bdKey, []).filter((e) => byId.has(e.id) && entryStillValid(byId.get(e.id)!, e))
+    const fresh = birthdaysToday(data.contacts, data.touches, data.followUps)
+    const seen = store.get<BdayEntry[]>(bdKey, []).filter((e) => byId.has(e.id) && entryStillValid(byId.get(e.id)!, e, data.followUps))
       .map((e) => fresh.find((x) => x.id === e.id && x.kind === e.kind && x.occ === e.occ) ?? e)
     const now = fresh.filter((e) => !seen.some((x) => x.id === e.id))
     return [...seen, ...now]
-  }, [data.contacts, data.touches, bdKey])
+  }, [data.contacts, data.touches, data.followUps, bdKey])
   useEffect(() => { if (!readOnly) store.set(bdKey, bdAll) }, [bdAll, bdKey, readOnly])
   const bdCap = Math.max(1, Math.floor(full / 2))
   const bdays = bdAll.slice(0, bdCap)
@@ -364,7 +359,7 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
   }, [data.touches.length, readOnly])
 
   const byId = new Map(data.contacts.map((c) => [c.id, c]))
-  // Follow-ups first. They count as done once you've touched them today.
+  // Follow-ups first. Someone here for follow-ups is done once none of theirs are still due (each needs its own Done; a touch doesn't do it).
   const tk = ymd(today())
   const touchedToday = new Set(data.touches.filter((t) => !t.is_group && t.occurred_on === tk && t.contact_id).map((t) => t.contact_id as string))
   const isFu = (c: Contact) => b.fuIds.includes(c.id)
@@ -377,7 +372,25 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
   // Reached on or after the day itself (only counts once the day has come).
   const reachedSince = (c: Contact, on: string) => on <= tk && data.touches.some((t) => t.contact_id === c.id && !t.is_group && t.occurred_on >= on)
   // Same rule as cardSent / reachedSince above, shared with the morning nudge.
-  const isDone = (c: Contact) => doneOnToday(c, bdOf(c), isFu(c), data.touches, tk, b.touchedThisWeek, touchedToday)
+  const isDone = (c: Contact) => doneOnToday(c, bdOf(c), isFu(c), data.touches, tk, b.touchedThisWeek, touchedToday, dueFor(data.followUps, c.id, tk).length > 0)
+  // Each due or overdue open follow-up on the card, with its own Done.
+  const fuDue = (c: Contact) => {
+    const due = dueFor(data.followUps, c.id, tk)
+    if (!due.length) return null
+    return (
+      <ul className="fudue" aria-label={`Follow-ups due for ${fullName(c)}`}>
+        {due.map((f) => (
+          <li key={f.id}>
+            <span className="fu-txt"><b>{fuWhen(f.due_on, tk)}</b>{f.note ? <> · {f.note}</> : null}</span>
+            {!readOnly && <button className="fu-done" aria-label={`Done: follow-up ${fuWhen(f.due_on, tk)}${f.note ? `, ${f.note}` : ''}`} onClick={() => markFuDone(f)}><ICheck size={14} /> Done</button>}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+  const markFuDone = async (f: FollowUp) => {
+    try { await api.doneFollowUp(f); await ctx.reload(); toast('Follow-up done.') } catch (e) { toast((e as Error).message) }
+  }
   const rows = [...b.bdays.map((e) => e.id), ...b.fuIds, ...b.ids].map((id) => byId.get(id)).filter(Boolean) as Contact[]
   // Birthday or anniversary wording for each entry.
   const occWord = (bd: BdayEntry) => {
@@ -387,7 +400,7 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
   const remindOnDay = async (c: Contact, bd: BdayEntry) => {
     const o = bd.occ ?? 'birthday'
     try {
-      await api.setFollowUp(c, bd.on, o === 'birthday' ? 'Wish them a happy birthday' : o === 'home' ? 'Happy home anniversary' : 'Happy anniversary')
+      if (!openOn(data.followUps, c.id, bd.on).length) await api.addFollowUp(c, bd.on, o === 'birthday' ? 'Wish them a happy birthday' : o === 'home' ? 'Happy home anniversary' : 'Happy anniversary')
       await ctx.reload()
       toast(`${c.first_name || fullName(c)} will be back on Today on their ${occWord(bd)}.`)
     } catch (e) { toast((e as Error).message) }
@@ -440,7 +453,10 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
   const skipCard = async (c: Contact, bd: BdayEntry) => {
     const o = bd.occ ?? 'birthday'
     try {
-      await api.setFollowUp(c, bd.on, `${SKIP_CARD_NOTE} ${o === 'birthday' ? 'Wish them a happy birthday.' : o === 'home' ? 'Happy home anniversary.' : 'Happy anniversary.'}`)
+      const note = `${SKIP_CARD_NOTE} ${o === 'birthday' ? 'Wish them a happy birthday.' : o === 'home' ? 'Happy home anniversary.' : 'Happy anniversary.'}`
+      // Skip adds its own follow-up and never changes one that's already there (Dec 10, 2026: a real follow-up that
+      // happens to sit on the birthday keeps its note). Tapping Skip twice doesn't add a second skip.
+      if (!openOn(data.followUps, c.id, bd.on).some((f) => f.note === note)) await api.addFollowUp(c, bd.on, note)
       await ctx.reload()
       toast(daysBetween(today(), parse(bd.on)) <= 0
         ? `No card this time. ${c.first_name || fullName(c)} stays on Today for a text.`
@@ -449,7 +465,7 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
   }
   const bdRemind = (c: Contact, bd: BdayEntry) => bd.kind === 'card' && !readOnly && (
     <div className="bdopts">
-      {planOf(c, bd.occ ?? 'birthday') !== 'both' && daysBetween(today(), parse(bd.on)) > 0 && (c.follow_up_on === bd.on
+      {planOf(c, bd.occ ?? 'birthday') !== 'both' && daysBetween(today(), parse(bd.on)) > 0 && (openOn(data.followUps, c.id, bd.on).length > 0
         ? <p className="bdagain on"><ICheck size={14} /> They'll be back on Today on their {occWord(bd)}</p>
         : <button className="bdagain" onClick={() => remindOnDay(c, bd)}>🔔 Send a card and remind me on the day</button>)}
       <button className="bdagain skip" onClick={() => skipCard(c, bd)}>{daysBetween(today(), parse(bd.on)) <= 0 ? "Skip the card, I'll send a text instead" : 'Skip the card, just remind me on the day'}</button>
@@ -712,7 +728,7 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
                   </div>
                   {bdOf(c) ? bdBadge(c, bdOf(c)!) : isFu(c) && <span className="fubadge"><IBell size={14} /> Follow-up</span>}
                   <h3 className="pc-name"><button className="namebtn" onClick={() => setViewFor(c)} aria-label={`See ${fullName(c)}'s details and history`}>{fullName(c)}</button></h3>
-                  {bdOf(c) ? <p className="why funote">{bdWhy(c, bdOf(c)!)}</p> : isFu(c) && c.follow_up_note ? <p className="why funote">{c.follow_up_note}</p> : lastLines(c)}
+                  {bdOf(c) ? <p className="why funote">{bdWhy(c, bdOf(c)!)}</p> : isFu(c) && dueFor(data.followUps, c.id, tk).length ? fuDue(c) : lastLines(c)}
                 </div>
                 <div className="pc-bot">
                   {readOnly ? (
@@ -754,11 +770,11 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
             const name = c.first_name || fullName(c)
             return (
               <article key={c.id} className={`person ${bdOf(c) ? 'bd' : isFu(c) ? 'fu' : ''}`}>
-                {bdOf(c) ? bdBadge(c, bdOf(c)!, true) : isFu(c) && <span className="fubadge"><IBell size={14} /> Follow-up{c.follow_up_note ? `: ${c.follow_up_note}` : ''}</span>}
+                {bdOf(c) ? bdBadge(c, bdOf(c)!, true) : isFu(c) && <span className="fubadge"><IBell size={14} /> Follow-up</span>}
                 <div className="head">
                   <div style={{ minWidth: 0 }}>
                     <h3><button className="namebtn" onClick={() => setViewFor(c)} aria-label={`See ${fullName(c)}'s details and history`}>{fullName(c)}</button> <span className={`ttag ${c.tier === 'U' ? 'q' : ''}`} title={TIER_NAMES[c.tier]}>{c.tier === 'U' ? '?' : c.tier === 'A' ? 'A' : 'B'}</span></h3>
-                    {bdOf(c) ? <p className="why">{bdWhy(c, bdOf(c)!)}</p> : lastLines(c)}
+                    {bdOf(c) ? <p className="why">{bdWhy(c, bdOf(c)!)}</p> : <>{isFu(c) && fuDue(c)}{lastLines(c)}</>}
                   </div>
                   <div className="sig">
                     <Signal bars={signal(c, personalBy, agent.tier_days)} plain />
@@ -1114,43 +1130,90 @@ function PersonGauge({ ctx, c }: { ctx: Ctx; c: Contact }) {
   )
 }
 
+/** How a follow-up's date reads: Today, Overdue · Dec 5, or Dec 14. A date only, never a time. */
+export const fuWhen = (on: string, day = ymd(today())) => (on === day ? 'Today' : on < day ? `Overdue · ${fmt(on)}` : fmt(on))
+
 /**
- * Pick a day (and what it's about). A sphere contact shows up at the top of Today that day; a lead (Dec 4, 2026)
- * puts a bubble on the Leads tab that day instead, since leads stay off Today.
+ * One person's follow-ups (Dec 7, 2026): every open one, earliest first, each with its date, its note and its own
+ * Done. Tap one to change its date or note (or delete it); Add follow-up puts another on the list. Logging a touch never
+ * changes any of them. Used on a sphere contact's page and on a lead's sheet.
  */
-export function FollowUpSheet({ reload, c, lead, onClose }: { reload: () => Promise<void>; c: Contact; lead?: boolean; onClose: () => void }) {
+export function FollowUpList({ c, followUps, reload, lead, readOnly }: { c: Contact; followUps: FollowUp[] | undefined; reload: () => Promise<void>; lead?: boolean; readOnly?: boolean }) {
+  const toast = useToast()
+  const [edit, setEdit] = useState<FollowUp | 'new' | null>(null)
+  const list = openFor(followUps, c.id)
+  const day = ymd(today())
+  if (readOnly && !list.length) return null
+  async function done(f: FollowUp) {
+    try { await api.doneFollowUp(f); await reload(); toast(`Done${f.note ? `: ${f.note}` : ''}.`) } catch (e) { toast((e as Error).message) }
+  }
+  return (
+    <div className="fulist">
+      {list.length > 0 && (
+        <ul className="furow" aria-label={`Follow-ups for ${fullName(c)}`}>
+          {list.map((f) => (
+            <li key={f.id} className={f.due_on <= day ? 'due' : ''}>
+              <button type="button" className="fu-open" disabled={readOnly} onClick={() => setEdit(f)} aria-label={`Follow-up ${fuWhen(f.due_on, day)}${f.note ? `: ${f.note}` : ''}. ${readOnly ? '' : 'Tap to change.'}`}>
+                <span className="fubadge"><IBell size={14} /> {fuWhen(f.due_on, day)}</span>
+                {f.note && <span className="fu-note">{f.note}</span>}
+              </button>
+              {!readOnly && <button type="button" className="btn fu-done" onClick={() => done(f)} aria-label={`Mark done: ${fuWhen(f.due_on, day)}${f.note ? `, ${f.note}` : ''}`}><ICheck size={16} /> Done</button>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {!readOnly && <button className="btn block fuset" onClick={() => setEdit('new')}><IBell size={18} /> Add follow-up</button>}
+      {edit && <FollowUpSheet reload={reload} c={c} f={edit === 'new' ? undefined : edit} lead={lead} onClose={() => setEdit(null)} />}
+    </div>
+  )
+}
+
+/**
+ * Add a follow-up, or change one (its date and note): a day and what it's about, no time of day. A sphere contact
+ * shows up at the top of Today that day; a lead puts a bubble on the Leads tab instead, since leads stay off Today.
+ */
+export function FollowUpSheet({ reload, c, f, lead, onClose }: { reload: () => Promise<void>; c: Contact; f?: FollowUp; lead?: boolean; onClose: () => void }) {
   const toast = useToast()
   const t = today()
   const opts: [string, Date][] = [['Tomorrow', addDays(t, 1)], ['In 3 days', addDays(t, 3)], ['Next week', addDays(t, 7)], ['In 2 weeks', addDays(t, 14)], ['In a month', addDays(t, 30)]]
-  const [on, setOn] = useState(c.follow_up_on ?? ymd(addDays(t, 7)))
-  const [note, setNote] = useState(c.follow_up_note ?? '')
+  const [on, setOn] = useState(f?.due_on ?? ymd(addDays(t, 7)))
+  const [note, setNote] = useState(f?.note ?? '')
   const [busy, setBusy] = useState(false)
+  const [sure, setSure] = useState(false)
   // A different example each time, so it's clear this can be anything.
   const [hint] = useState(() => ['Ask how the move went.', 'Follow up on their credit repair progress.', 'Check in on their preapproval status.'][Math.floor(Math.random() * 3)])
   async function save() {
     setBusy(true)
     try {
-      await api.setFollowUp(c, on, note.trim() || null)
+      if (f) await api.updateFollowUp(f, on, note.trim() || null)
+      else await api.addFollowUp(c, on, note.trim() || null)
       await reload()
-      toast(lead ? `Follow-up set. The Leads tab will remind you on ${fmt(on)}.` : `${c.first_name || 'They'} will be at the top of Today on ${fmt(on)}.`)
+      toast(f ? 'Follow-up saved.' : lead ? `Follow-up added. The Leads tab will remind you on ${fmt(on)}.` : `${c.first_name || 'They'} will be at the top of Today on ${fmt(on)}.`)
       onClose()
     } catch (e) { toast((e as Error).message); setBusy(false) }
   }
+  async function remove() {
+    if (!f) return
+    if (!sure) { setSure(true); return }
+    setBusy(true)
+    try { await api.deleteFollowUp(f); await reload(); toast('Follow-up deleted.'); onClose() } catch (e) { toast((e as Error).message); setBusy(false) }
+  }
   return (
-    <Sheet label="Set a follow-up" onClose={onClose}>
-      <h3>Follow up with {c.first_name || fullName(c)}</h3>
-      <p className="note">{lead ? "That day the Leads tab gets a bubble until you reach out. Leads stay off Today." : "They'll show up at the top of Today that day, marked as a follow-up, with your note."}</p>
+    <Sheet label={f ? 'Change follow-up' : 'Add a follow-up'} onClose={onClose}>
+      <h3>{f ? 'Change this follow-up' : `Follow up with ${c.first_name || fullName(c)}`}</h3>
+      <p className="note">{lead ? "That day the Leads tab gets a bubble until you mark it done. Leads stay off Today." : "They'll show up at the top of Today that day, marked as a follow-up, with your note, until you mark it done."}</p>
       <div className="chips" style={{ marginTop: 12 }}>
         {opts.map(([l, d]) => <button key={l} type="button" aria-pressed={on === ymd(d)} onClick={() => setOn(ymd(d))}>{l}</button>)}
       </div>
       <label className="field" style={{ marginTop: 12 }}><span>Or pick a day</span>
-        <input type="date" value={on} min={ymd(t)} onChange={(e) => e.target.value && setOn(e.target.value)} />
+        <input type="date" value={on} min={f && f.due_on < ymd(t) ? f.due_on : ymd(t)} onChange={(e) => e.target.value && setOn(e.target.value)} />
       </label>
       <label className="field" style={{ marginTop: 12 }}><span>What's it about?</span>
         <textarea rows={3} placeholder={hint} value={note} onChange={(e) => setNote(e.target.value)} />
       </label>
-      <button className="btn gold lg block" style={{ marginTop: 14 }} disabled={busy} onClick={save}>{busy ? 'Saving…' : `Follow up ${fmt(on)}`}</button>
+      <button className="btn gold lg block" style={{ marginTop: 14 }} disabled={busy} onClick={save}>{busy ? 'Saving…' : f ? `Save · ${fmt(on)}` : `Follow up ${fmt(on)}`}</button>
       <button className="btn ghost block" style={{ marginTop: 6 }} onClick={onClose}>Cancel</button>
+      {f && <button className={`btn ghost block ${sure ? 'danger' : ''}`} style={{ marginTop: 2 }} disabled={busy} onClick={remove}>{sure ? 'Tap again to delete it' : 'Delete this follow-up'}</button>}
     </Sheet>
   )
 }
@@ -1191,7 +1254,6 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
   const toast = useToast()
   const [noteOn, setNoteOn] = useState<{ t: Touch; fresh?: boolean } | null>(null)
   const [info, setInfo] = useState<Touch | null>(null)
-  const [fu, setFu] = useState(false)
   const [bdPick, setBdPick] = useState<Occasion | null>(null)
   const [toRecruit, setToRecruit] = useState(false)
   // The phone keeps about a year. Older touches with this person load from the server when you open them.
@@ -1273,20 +1335,7 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
           ))}
         </div>
       )}
-      {live.follow_up_on ? (
-        <div className="furow">
-          <span className="fubadge" style={{ margin: 0 }}><IBell size={14} /> Follow up {parse(live.follow_up_on) <= today() ? 'today' : fmt(live.follow_up_on)}</span>
-          {live.follow_up_note && <p>{live.follow_up_note}</p>}
-          {!ctx.readOnly && (
-            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-              <button className="btn" style={{ flex: 1 }} onClick={() => setFu(true)}>Change</button>
-              <button className="btn ghost" style={{ flex: 1 }} onClick={async () => { try { await api.setFollowUp(live, null, null); await ctx.reload(); toast('Follow-up cleared.') } catch (e) { toast((e as Error).message) } }}>Clear</button>
-            </div>
-          )}
-        </div>
-      ) : !ctx.readOnly && (
-        <button className="btn block fuset" onClick={() => setFu(true)}><IBell size={18} /> Set a follow-up</button>
-      )}
+      <FollowUpList c={live} followUps={ctx.data.followUps} reload={ctx.reload} readOnly={ctx.readOnly} />
 
       <Fold section="notes" title="Notes" extra={(open) => {
         const p = notesPreview(live.notes)
@@ -1366,7 +1415,6 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
         </Sheet>
       )}
       {noteOn && <NoteSheet ctx={ctx} t={noteOn.t} c={live} onClose={() => setNoteOn(null)} onUndo={noteOn.fresh ? () => undo(noteOn.t) : undefined} />}
-      {fu && <FollowUpSheet reload={ctx.reload} c={live} onClose={() => setFu(false)} />}
       {delT && (
         <Sheet label="Delete this touch" onClose={() => setDelT(null)}>
           <h3>Delete this {touchLabel(delT).toLowerCase()}?</h3>

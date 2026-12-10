@@ -7,7 +7,7 @@
  * - When the connection comes back, the outbox is sent in order and the data is reloaded from the server.
  */
 import { supabase } from '../supabase'
-import type { Card, Contact, Tally, Touch, TouchKind } from './model'
+import type { Card, Contact, FollowUp, Tally, Touch, TouchKind } from './model'
 
 export interface AgentData {
   contacts: Contact[]
@@ -16,6 +16,8 @@ export interface AgentData {
   tallies: Tally[]
   /** "Text to spouse" entries for people's History (record only, never a touch). Empty until the 0024 SQL is run. */
   echoes?: SpouseEcho[]
+  /** Open follow-ups (Dec 7, 2026). Done ones aren't loaded; one marked done on the phone keeps done_at until the next refresh. */
+  followUps?: FollowUp[]
 }
 export interface SpouseEcho { id: string; contact_id: string; touch_id: string; kind: TouchKind; occurred_on: string }
 
@@ -98,14 +100,14 @@ function saveOutbox(q: Queued[]) {
 }
 
 // ---------- Applying an op to the phone's copy ----------
-const TABLES: Record<string, keyof AgentData> = { contacts: 'contacts', touches: 'touches', cards: 'cards', tallies: 'tallies' }
+const TABLES: Record<string, keyof AgentData> = { contacts: 'contacts', touches: 'touches', cards: 'cards', tallies: 'tallies', follow_ups: 'followUps' }
 
 export function applyLocal(key: string, op: Op) {
   const d = getCached(key)
   if (!d) return
   const name = TABLES[op.table]
   if (!name) return
-  const next: AgentData = { ...d, [name]: [...(d[name] as unknown as Row[])] } as AgentData
+  const next: AgentData = { ...d, [name]: [...((d[name] ?? []) as unknown as Row[])] } as AgentData
   const list = next[name] as unknown as Row[]
   if (op.t === 'insert') {
     for (const r of op.rows) list.push({ created_at: new Date().toISOString(), ...r })
@@ -122,7 +124,10 @@ export function applyLocal(key: string, op: Op) {
   } else if (op.t === 'delete') {
     const i = list.findIndex((r) => r.id === op.id)
     if (i >= 0) list.splice(i, 1)
-    if (op.table === 'contacts') next.touches = next.touches.filter((t) => t.contact_id !== op.id)
+    if (op.table === 'contacts') {
+      next.touches = next.touches.filter((t) => t.contact_id !== op.id)
+      if (next.followUps) next.followUps = next.followUps.filter((f) => f.contact_id !== op.id)
+    }
   } else if (op.t === 'upsert') {
     const keys = op.onConflict.split(',')
     const i = list.findIndex((r) => keys.every((k) => r[k] === op.row[k]))
