@@ -1,5 +1,5 @@
 import { addDays, parse, today, weekStart, ymd } from './dates.js'
-import { birthdaysToday, dailyFromPeople, rotation, shuffled, type BdayEntry, type Contact, type Profile, type Touch } from './model.js'
+import { birthdaysToday, dailyFromPeople, rankPool, rotation, SEVERELY_COLD, type BdayEntry, type Contact, type Profile, type Touch } from './model.js'
 import { dueContactIds, type FollowUp } from './followUps.js'
 
 /*
@@ -35,8 +35,14 @@ export const touchedSince = (touches: Touch[], since: string) =>
   new Set(touches.filter((t) => !t.is_group && t.contact_id && t.occurred_on >= since).map((t) => t.contact_id as string))
 
 /**
- * A new day's list of rotation people (after the birthdays and follow-ups at the top): whoever wasn't reached
- * on the last list comes forward, people already reached today count toward it, then it fills up to the goal.
+ * A new day's list of rotation people (after the birthdays and follow-ups at the top, which keep first dibs and are
+ * passed in as `top`). Coldest first since Dec 10, 2026, with no randomness anywhere:
+ *   1. People already reached today, in the list and using spots (unchanged).
+ *   2. Severely cold (coolness 1.5 or more), coldest first. Someone carried over from the last list who is this cold
+ *      takes their coldness place in line, no bonus, no penalty.
+ *   3. Whoever wasn't reached on the last list, in that list's order, if spots remain.
+ *   4. Everyone else eligible, coldest first, until the goal is met.
+ * A follow-up or occasion person is never also a rotation pick, however cold.
  */
 export function newDayIds(a: {
   contacts: Contact[]; touches: Touch[]; agent: Profile; touchedThisWeek: Set<string>
@@ -44,20 +50,21 @@ export function newDayIds(a: {
 }): string[] {
   const { contacts, touches, agent, touchedThisWeek, top, size, day, last } = a
   const byId = new Map(contacts.map((c) => [c.id, c]))
-  const poolExcluding = (ex: string[], want: number) => rotation(contacts, agent, touches, touchedThisWeek, new Set([...ex, ...top]), want, agent.id)
-  let carry: string[] = []
+  const doneToday = [...new Set(touches.filter((t) => !t.is_group && t.contact_id && t.occurred_on === day && byId.has(t.contact_id)).map((t) => t.contact_id as string))].filter((id) => !top.includes(id)).slice(0, size)
+  const picked = [...doneToday]
+  const has = new Set(picked)
+  const take = (id: string) => { if (picked.length < size && !has.has(id)) { picked.push(id); has.add(id) } }
+  const ranked = rankPool(contacts, agent, touches, touchedThisWeek, new Set([...top, ...doneToday]))
+  for (const x of ranked) if (x.due && x.cool >= SEVERELY_COLD) take(x.c.id)
   if (last && last.day < day) {
     const reached = new Set(touches.filter((t) => !t.is_group && t.contact_id && t.occurred_on >= last.day).map((t) => t.contact_id as string))
-    carry = last.ids.filter((id) => {
+    for (const id of last.ids) {
       const c = byId.get(id)
-      return c && !reached.has(id) && (!c.skip_until || c.skip_until <= day)
-    }).filter((id) => !top.includes(id)).slice(0, size)
+      if (c && !reached.has(id) && (!c.skip_until || c.skip_until <= day) && !top.includes(id)) take(id)
+    }
   }
-  const doneToday = [...new Set(touches.filter((t) => !t.is_group && t.contact_id && t.occurred_on === day && byId.has(t.contact_id)).map((t) => t.contact_id as string))].filter((id) => !top.includes(id)).slice(0, size)
-  carry = carry.filter((id) => !doneToday.includes(id)).slice(0, size - doneToday.length)
-  const start = [...doneToday, ...carry]
-  // Mixed order (not alphabetical), the same all day.
-  return shuffled([...start, ...poolExcluding(start, size - start.length).map((c) => c.id)], `${agent.id}|${day}`)
+  for (const x of ranked) take(x.c.id)
+  return picked
 }
 
 /**
@@ -97,7 +104,7 @@ export function freshQueue(allContacts: Contact[], allTouches: Touch[], profile:
   const size = Math.max(0, full - bdIds.length)
   let ids = newDayIds({ contacts, touches, agent, touchedThisWeek, top: [...bdIds, ...fuIds], size, day, last })
   if (ids.length > 0 && ids.length < size)
-    ids = [...ids, ...rotation(contacts, agent, touches, touchedThisWeek, new Set([...ids, ...bdIds, ...fuIds]), size - ids.length, agent.id).map((c) => c.id)]
+    ids = [...ids, ...rotation(contacts, agent, touches, touchedThisWeek, new Set([...ids, ...bdIds, ...fuIds]), size - ids.length).map((c) => c.id)]
   const byId = new Map(contacts.map((c) => [c.id, c]))
   return [...bdIds, ...fuIds, ...ids].filter((id) => {
     const c = byId.get(id)

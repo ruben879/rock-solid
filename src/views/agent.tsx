@@ -7,7 +7,7 @@ import type { SpouseEcho } from '../lib/offline'
 import { isFoldOpen, setFoldOpen, notesPreview, NO_NOTES, type FoldSection } from '../lib/fold'
 import { dueContactIds, dueFor, openFor, openOn, type FollowUp } from '../lib/followUps'
 import {
-  HEAT_NAME, KIND_LABEL, TIERS, TIER_NAMES, cardCoverage, cardWithin12Months, rotation, shuffled, dailyFromPeople, dailyForPeople, fullName, heat, score, signal, suggestKind, telOf, tierDays, touchCounts,
+  HEAT_NAME, KIND_LABEL, TIERS, TIER_NAMES, cardCoverage, cardWithin12Months, rotation, dailyFromPeople, dailyForPeople, fullName, heat, score, signal, suggestKind, telOf, tierDays, touchCounts,
   planNumbers, canRecruit, coupleName, birthdaysToday, entryStillValid, SKIP_CARD_NOTE, planOf, NEW_DATE_PLAN, newDatePlans, yearsOn, OCCASION_META, OCCASION_LIST, hasYear, NO_YEAR,
 } from '../lib/model'
 import { formatPhone, matchRows, planEntryImport, readContacts, type EntryRow } from '../lib/importer'
@@ -175,7 +175,7 @@ function useBatch(ctx: Ctx) {
       const keep = new Set([...reached, ...open].slice(0, Math.max(size, reached.length)))
       ids = ids.filter((id) => keep.has(id))
     }
-    const poolExcluding = (ex: string[], want = size) => rotation(data.contacts, agent, data.touches, touchedThisWeek, new Set([...ex, ...top]), want, agent.id)
+    const poolExcluding = (ex: string[], want = size) => rotation(data.contacts, agent, data.touches, touchedThisWeek, new Set([...ex, ...top]), want)
     if (ids.length === 0) {
       // New day: bring forward whoever wasn't reached on the last list, then fill up to the daily goal
       // (shared with the morning nudge, so its names match this list).
@@ -192,7 +192,7 @@ function useBatch(ctx: Ctx) {
 
   /** Finished the list: load another round for today (asked, never automatic). */
   const loadMore = (doneTop: string[] = []) => {
-    const next = rotation(data.contacts, agent, data.touches, touchedThisWeek, new Set([...result.ids, ...bdIds, ...fuShown]), full, agent.id).map((c) => c.id)
+    const next = rotation(data.contacts, agent, data.touches, touchedThisWeek, new Set([...result.ids, ...bdIds, ...fuShown]), full).map((c) => c.id)
     if (!next.length) return
     const top = new Set([...bdIds, ...fuShown])
     const skip = [...new Set([...(saved.skip ?? []), ...doneTop.filter((id) => top.has(id))])]
@@ -222,7 +222,7 @@ function useBatch(ctx: Ctx) {
   }, [result, saved, key, lastKey, day, readOnly])
 
   const replace = (id: string) => {
-    const pool = rotation(data.contacts, agent, data.touches, touchedThisWeek, new Set([...result.ids, id, ...bdIds, ...fuShown]), 1, agent.id)
+    const pool = rotation(data.contacts, agent, data.touches, touchedThisWeek, new Set([...result.ids, id, ...bdIds, ...fuShown]), 1)
     const ids = result.ids.filter((x) => x !== id)
     if (pool[0]) ids.push(pool[0].id)
     const v = { ids, round: result.round, skip: saved.skip }
@@ -555,7 +555,7 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
     const hit = list.find(([k], i) => now[i] && !before[i] && !seen[k])
     list.forEach(([k], i) => { if (now[i]) seen[k] = true })
     store.set(`rs-cele-${agent.id}`, seen)
-    if (hit) setCele({ eyebrow: hit[1], title: hit[2], sub: hit[3] })
+    if (hit && !keepQuiet()) setCele({ eyebrow: hit[1], title: hit[2], sub: hit[3] })
   })
 
   async function log(c: Contact, kind: TouchKind, note: string) {
@@ -1729,7 +1729,13 @@ export function DateField({ label, value, onChange, ro }: { label: string; value
 // Card a Day: one question at a time, like the Shortcut
 // ======================================================================
 const RELS = ['Friend', 'Family', 'Client', 'Agent/Colleague', 'Vendor', 'Other']
-const OCCASIONS = ['Thank You', 'Birthday', 'Home Anniversary', 'Wedding Anniversary', 'Just Because', 'Congratulations', 'Encouragement', 'Follow-Up', 'Other']
+const OCCASIONS = ['Thank You', 'Birthday', 'Home Anniversary', 'Wedding Anniversary', 'Just Because', 'Congratulations', 'Encouragement', 'Follow-Up', 'Sympathy', 'Other']
+// Sympathy (Dec 10, 2026): stored exactly as "Sympathy", and logging one stays quiet: plain confirmation, no
+// exclamation, no confetti, no goal celebration popping up right after it.
+const SYMPATHY = 'Sympathy'
+let quietUntil = 0
+/** True for a short while after a Sympathy card is logged, so no celebration fires on top of it. */
+const keepQuiet = () => Date.now() < quietUntil
 
 function CardSteps({ ctx, preset, occasion, onBefore, onLogged }: { ctx: Ctx; preset?: string; occasion?: string; onBefore?: () => void; onLogged?: (r: { counts: boolean; firstToday: boolean }) => void }) {
   const { data, agent } = ctx
@@ -1781,9 +1787,13 @@ function CardSteps({ ctx, preset, occasion, onBefore, onLogged }: { ctx: Ctx; pr
         name: toBoth ? coupleName(person!, partner!) : name, relationship: rel, occasion: occ, note,
         contactId: person?.id, alsoIds: toBoth ? [partner!.id] : [],
       })
+      const quiet = occ === SYMPATHY
+      if (quiet) quietUntil = Date.now() + 120000
       await ctx.reload()
       const to = toBoth ? `${person!.first_name} & ${partner!.first_name}` : who
-      toast(r.repeat ? `Card logged for ${to}. It counts as a touch, not toward Card a Day.` : `Card logged for ${to}!`)
+      toast(quiet
+        ? (r.repeat ? `Sympathy card logged for ${to}. It counts as a touch, not toward Card a Day.` : `Sympathy card logged for ${to}.`)
+        : r.repeat ? `Card logged for ${to}. It counts as a touch, not toward Card a Day.` : `Card logged for ${to}!`)
       setName(preset ?? ''); setRel(''); setOcc(''); setOtherOn(false); setNote(''); setStep(start)
       onLogged?.({ counts: !r.repeat, firstToday: !r.repeat && !hadCardToday })
     } catch (err) {
@@ -1892,7 +1902,7 @@ function cadInfo(cards: Card[]): CadInfo {
 function CardSheet({ ctx, c, occasion, onBefore, onClose }: { ctx: Ctx; c: Contact; occasion?: string; onBefore?: () => void; onClose: () => void }) {
   const toast = useToast()
   const logged = (r: { counts: boolean }) => {
-    if (r.counts && !ctx.readOnly && !onTodaysList(ctx.agent.id, c.id)) toast(`Card logged for ${c.first_name || fullName(c)}! Reach someone on today's list to stack your rocks.`)
+    if (r.counts && !ctx.readOnly && !keepQuiet() && !onTodaysList(ctx.agent.id, c.id)) toast(`Card logged for ${c.first_name || fullName(c)}! Reach someone on today's list to stack your rocks.`)
     onClose()
   }
   return (
@@ -1953,7 +1963,7 @@ function CardADay({ ctx, onProfileChange, onBack, extra }: { ctx: Ctx; onProfile
     if (r.firstToday && !seen[`card-${ymd(today())}`]) {
       seen[`card-${ymd(today())}`] = true
       store.set(key, seen)
-      setCele(true)
+      if (!keepQuiet()) setCele(true)
     }
   }
   async function toggleRule(v: boolean) {
