@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { supabase } from '../supabase'
 import { addDays, monthStart, today, weekStart, ymd } from './dates'
 import type { BirthdayPlan, Brokerage, Card, Contact, Occasion, Profile, Tally, Tier, Touch, TouchKind } from './model'
@@ -424,6 +424,39 @@ export async function keepNewPeopleAsLeads(ids: string[]) {
     if (r.error) throw new Error(leadErr(r.error.message))
   }
 }
+// ---------- Remove with Undo (Dec 10, 2026) ----------
+// Remove in the New people review is held, not done: the person is hidden right away everywhere on the phone, and the
+// delete is only sent when the Undo window closes. Undo inside the window simply cancels it, so nothing was ever deleted
+// and their entry, its submission and its consent record are exactly as they were. If the app closes before the window
+// ends, the delete never went out and they are still waiting in review next time (safe, never lost).
+// Even after the delete, the entry submission and its consent record stay in the database (the link to the person clears).
+export const UNDO_MS = 7000
+const held = new Map<string, number>()
+const heldListeners = new Set<() => void>()
+let heldSnap: ReadonlySet<string> = new Set()
+const heldChanged = () => { heldSnap = new Set(held.keys()); heldListeners.forEach((f) => f()) }
+/** The New people whose Remove is waiting out its Undo window. */
+export function useHeldRemovals(): ReadonlySet<string> {
+  return useSyncExternalStore((f) => { heldListeners.add(f); return () => heldListeners.delete(f) }, () => heldSnap)
+}
+/** Hide them now; delete when the window ends. `done` hears how the delete went (an error puts them back in the list). */
+export function removeNewPersonHeld(id: string, done: (err: Error | null) => void, ms = UNDO_MS) {
+  if (held.has(id)) return
+  held.set(id, window.setTimeout(async () => {
+    let err: Error | null = null
+    try { await removeNewPerson(id) } catch (e) { err = e as Error }
+    held.delete(id); heldChanged(); done(err)
+  }, ms))
+  heldChanged()
+}
+/** Undo: cancel a held Remove. True when it was still waiting (so nothing was deleted). */
+export function undoRemoveNewPerson(id: string): boolean {
+  const t = held.get(id)
+  if (t === undefined) return false
+  window.clearTimeout(t); held.delete(id); heldChanged()
+  return true
+}
+
 /** Remove: deletes a New person (junk or fake entry). Only ever called from the New people review list. */
 export async function removeNewPerson(id: string) {
   needOnline()
