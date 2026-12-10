@@ -8,6 +8,17 @@
 -- or brings back a follow-up. The old contacts.follow_up_on / follow_up_note columns are left as they are (the app
 -- stops reading and writing them); nothing is deleted.
 -- Run after 0014 through 0024.
+--
+-- Checks to run right after (read-only):
+--   1. Every contact that had a follow-up has exactly one open follow-up with the same date and note. Expect 0 rows:
+--        select c.id, c.first_name, c.last_name from public.contacts c
+--        where c.follow_up_on is not null
+--          and (select count(*) from public.follow_ups f where f.contact_id = c.id and f.done_at is null
+--                 and f.due_on = c.follow_up_on and f.note is not distinct from c.follow_up_note) <> 1;
+--   2. Lead Jerry Cowen comes through with one open follow-up dated 2026-12-17 (his date was moved from Dec 7 to
+--      Dec 17 before this ran). Expect exactly one row, 2026-12-17:
+--        select f.due_on, f.note from public.follow_ups f join public.contacts c on c.id = f.contact_id
+--        where c.first_name = 'Jerry' and c.last_name = 'Cowen' and f.done_at is null;
 
 do $$
 begin
