@@ -32,7 +32,9 @@ const cal: CalEvent[] = [
   ev('found1', 'Foundation Group Coaching', '2026-12-01', '13:30', { location: '611 Broadway, Lubbock, TX 79401, USA' }),
   ev('power', 'CRR Power Hour', '2026-12-02', '10:00', meet('ruc-ttth-ync')),
   ev('gc', 'CRR Group Coaching', '2026-12-03', '13:30', meet('zfj-gruw-gmm')),
-  ev('micki', 'Micki Pridmore - Breakfast', '2026-12-07', '09:30', { location: undefined }),
+  // An individual item someone put on the admin calendar (invented name): the privacy filter leaves it out.
+  ev('brk', 'Casey Morrow - Breakfast', '2026-12-07', '09:30', { location: undefined }),
+  ev('guest', '[Office] Guest speaker: lender panel', '2026-12-09', '11:00', { location: undefined }),
   ev('mkt', 'CRR Market Update', '2026-12-08', '09:30', meet('ecf-mnss-gcb')),
   ev('found8', 'Foundation Group Coaching', '2026-12-08', '13:30'),
   ev('lnl', 'CRR Lunch & Learn - Hub City Title', '2026-12-14', '12:00', { description: 'Lunch & Learn hosted by Hub City Title.', ...meet('bod-zurw-iwy') }),
@@ -65,8 +67,14 @@ test('Lunch & Learn events take details from the Lunch & Learn sheet', () => {
 test('events with no sheet row still show, from the calendar alone', () => {
   assert.equal(byId.power.detailFrom, null)
   assert.equal(byId.power.title, 'CRR Power Hour')
-  assert.equal(byId.micki.detailFrom, null)
-  assert.equal(byId.micki.meeting, null)
+  assert.equal(byId.guest.detailFrom, null)
+  assert.equal(byId.guest.title, 'Guest speaker: lender panel')
+  assert.equal(byId.guest.meeting, null)
+})
+
+test('an individual item on the admin calendar never becomes an office event (Dec 11 privacy filter)', () => {
+  assert.equal(byId.brk, undefined)
+  assert.ok(!out.some((e) => /breakfast/i.test(e.title)))
 })
 
 test('one-tap meeting links: the event Meet link, or the sheet Zoom link when the event has none', () => {
@@ -79,7 +87,7 @@ test('one-tap meeting links: the event Meet link, or the sheet Zoom link when th
 
 test('the calendar decides what exists: cancelled events drop out, sheet-only rows never appear', () => {
   assert.equal(byId.gone, undefined)
-  assert.equal(out.length, cal.length - 1)
+  assert.equal(out.length, cal.length - 2, 'the cancelled one and the individual item drop out')
   assert.ok(!out.some((e) => e.topic?.startsWith('Optional Light Session')))
   assert.deepEqual(out.map((e) => e.start), [...out.map((e) => e.start)].sort())
 })

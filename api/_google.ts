@@ -43,17 +43,29 @@ async function get<T>(token: string, url: string, what: string): Promise<T> {
   return (await r.json()) as T
 }
 
-/** Every event (repeats expanded) between two times, in start order. */
+// What the list asks Google for (Dec 11, 2026): no description and no attendees, ever. Data never fetched can't leak.
+export const EVENT_LIST_FIELDS = 'items(id,summary,location,start,end,status,hangoutLink,conferenceData/entryPoints(entryPointType,uri)),nextPageToken'
+
+/** Every event (repeats expanded) between two times, in start order. Only the fields in EVENT_LIST_FIELDS. */
 export async function calendarEvents(token: string, calendarId: string, timeMin: string, timeMax: string) {
   const out: unknown[] = []
   let page = ''
   do {
-    const q = new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', timeMin, timeMax, maxResults: '250', ...(page ? { pageToken: page } : {}) })
+    const q = new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', timeMin, timeMax, maxResults: '250', fields: EVENT_LIST_FIELDS, ...(page ? { pageToken: page } : {}) })
     const j = await get<{ items?: unknown[]; nextPageToken?: string }>(token, `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events?${q}`, 'office calendar')
     out.push(...(j.items ?? []))
     page = j.nextPageToken ?? ''
   } while (page)
   return out
+}
+
+/**
+ * One event's description, asked for only after the event passed the office filter, only so its meeting links can be
+ * found. The caller never caches, logs or returns the text.
+ */
+export async function eventDescription(token: string, calendarId: string, eventId: string): Promise<string> {
+  const j = await get<{ description?: string }>(token, `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}?fields=description`, 'office calendar')
+  return typeof j.description === 'string' ? j.description : ''
 }
 
 /** The first tab of a sheet, as rows of cell text. */

@@ -145,6 +145,8 @@ function OfficeCalendar() {
         </section>
       ))}
       {r?.fetched_at && <p className="note" style={{ textAlign: 'center' }}>Updated {when(r.fetched_at)}{r.stale ? ' (Google didn’t answer, so this is the last copy)' : ''} · <button className="link" onClick={() => load(true)}>Refresh</button></p>}
+      {/* Broker only (the server sends it to no one else): the count of admin events left out. Never which ones. */}
+      {typeof r?.skipped === 'number' && r.skipped > 0 && <p className="note officeskip" style={{ textAlign: 'center', marginTop: -6 }}>Office calendar synced. {r.skipped === 1 ? '1 admin event was not an office event and was left out.' : `${r.skipped} admin events were not office events and were left out.`}</p>}
     </div>
   )
 }

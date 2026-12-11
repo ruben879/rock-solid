@@ -819,7 +819,8 @@ export async function deleteAnnouncement(id: string) {
   const { error } = await supabase.from('announcements').delete().eq('id', id)
   if (error) throw new Error(officeErr(error.message))
 }
-export type OfficeEventsResult = { configured: boolean; events: import('./office').OfficeEvent[]; fetched_at?: string; error?: string; setup?: string; stale?: string }
+/** `skipped` (Dec 11, 2026): how many admin calendar events the last sync left out as not office events. Sent to the broker only. */
+export type OfficeEventsResult = { configured: boolean; events: import('./office').OfficeEvent[]; fetched_at?: string; error?: string; setup?: string; stale?: string; skipped?: number }
 export async function loadOfficeEvents(refresh = false): Promise<OfficeEventsResult> {
   const token = (await supabase.auth.getSession()).data.session?.access_token
   const r = await fetch(`/api/office-events${refresh ? '?refresh=1' : ''}`, { headers: { Authorization: `Bearer ${token}` } })
