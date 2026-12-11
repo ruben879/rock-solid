@@ -6,6 +6,7 @@ import { doneOnToday, newDayIds } from '../lib/todayQueue'
 import type { SpouseEcho } from '../lib/offline'
 import { isFoldOpen, setFoldOpen, notesPreview, NO_NOTES, type FoldSection } from '../lib/fold'
 import { dueContactIds, dueFor, openFor, openOn, type FollowUp } from '../lib/followUps'
+import { heldStoreKey, heldVerdict, holdOnQuiet, readHeld } from '../lib/celebrate'
 import {
   HEAT_NAME, KIND_LABEL, TIERS, TIER_NAMES, cardCoverage, cardWithin12Months, rotation, dailyFromPeople, dailyForPeople, fullName, heat, score, signal, suggestKind, telOf, tierDays, touchCounts,
   planNumbers, canRecruit, coupleName, birthdaysToday, entryStillValid, SKIP_CARD_NOTE, planOf, NEW_DATE_PLAN, newDatePlans, yearsOn, OCCASION_META, OCCASION_LIST, hasYear, NO_YEAR,
@@ -537,6 +538,14 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
   const flags = () => [rows.length > 0 && done === rows.length && b.waiting === 0, g.week >= agent.weekly_goal, rows.length > 0 && done === rows.length, g.card]
   const snapshot = () => { pendingCheck.current = flags() }
 
+  // The four celebrations, in priority order, with their words built from today's numbers.
+  const celeList = (dk: string, wk: string): [string, string, string, string][] => [
+    [`caught-${wk}`, 'Congratulations', "You're all caught up!", "Everyone due this week has been touched. That's a rock solid week."],
+    [`week-${wk}`, 'Weekly goal', 'You hit your weekly goal!', `${g.week} touches this week. Every one is a vote for the business you're building.`],
+    [`day-${dk}`, 'Daily goal', 'Every rock is stacked!', `All ${rows.length} on today's list reached. That's a rock solid day. Same time tomorrow?`],
+    [`card-${dk}`, 'Card a Day', 'Card a Day: done!', "Today's card is written and logged."],
+  ]
+
   // Celebrate only a goal that THIS log just completed, once per day/week.
   useEffect(() => {
     const before = pendingCheck.current
@@ -546,16 +555,35 @@ function Today({ ctx, onGo, onProfileChange }: { ctx: Ctx; onGo?: (t: AgentTab) 
     const dk = ymd(today())
     const wk = ymd(weekStart())
     const seen = store.get<Record<string, boolean>>(`rs-cele-${agent.id}`, {})
-    const list: [string, string, string, string][] = [
-      [`caught-${wk}`, 'Congratulations', "You're all caught up!", "Everyone due this week has been touched. That's a rock solid week."],
-      [`week-${wk}`, 'Weekly goal', 'You hit your weekly goal!', `${g.week} touches this week. Every one is a vote for the business you're building.`],
-      [`day-${dk}`, 'Daily goal', 'Every rock is stacked!', `All ${rows.length} on today's list reached. That's a rock solid day. Same time tomorrow?`],
-      [`card-${dk}`, 'Card a Day', 'Card a Day: done!', "Today's card is written and logged."],
-    ]
+    const list = celeList(dk, wk)
     const hit = list.find(([k], i) => now[i] && !before[i] && !seen[k])
     list.forEach(([k], i) => { if (now[i]) seen[k] = true })
     store.set(`rs-cele-${agent.id}`, seen)
-    if (hit && !keepQuiet()) setCele({ eyebrow: hit[1], title: hit[2], sub: hit[3] })
+    if (!hit) return
+    if (!keepQuiet()) { setCele({ eyebrow: hit[1], title: hit[2], sub: hit[3] }); return }
+    // Quiet (a Sympathy card was just logged): a week-long milestone is held for a later day instead of lost for the
+    // week (Dec 11, 2026). Its seen mark above keeps it from firing twice; the held record is the one way it can show.
+    const hk = heldStoreKey(agent.id)
+    const existing = readHeld(store.get<unknown>(hk, null))
+    const keep = holdOnQuiet(hit[0], existing, dk, wk)
+    if (keep && keep !== existing) store.set(hk, keep)
+  })
+
+  // A held celebration (see above) shows once, on a later day of the same week, the first time Today is open and
+  // free: not read-only, no note question, no other celebration up, not right after another Sympathy card.
+  useEffect(() => {
+    if (readOnly || noteFor || cele || keepQuiet()) return
+    const hk = heldStoreKey(agent.id)
+    const raw = store.get<unknown>(hk, null)
+    if (raw == null) return
+    const h = readHeld(raw)
+    const dk = ymd(today()), wk = ymd(weekStart())
+    const v = h ? heldVerdict(h, dk, wk, { weekCount: g.week, weeklyGoal: agent.weekly_goal, waiting: b.waiting }) : 'drop'
+    if (v === 'wait') return
+    store.set(hk, null) // cleared first, so it can never show twice
+    if (v !== 'show') return
+    const c = celeList(dk, wk).find(([k]) => k === h!.key)
+    if (c) setCele({ eyebrow: c[1], title: c[2], sub: c[3] })
   })
 
   async function log(c: Contact, kind: TouchKind, note: string) {
@@ -1779,6 +1807,11 @@ function CardSteps({ ctx, preset, occasion, onBefore, onLogged }: { ctx: Ctx; pr
 
   async function submit() {
     setBusy(true)
+    // Quiet goes on BEFORE the save (Dec 11, 2026): saving updates the phone's copy right away, and Today checks its
+    // celebrations on that update, before the save call even returns. Set after, the quiet was too late from Today.
+    const quiet = occ === SYMPATHY
+    const quietBefore = quietUntil
+    if (quiet) quietUntil = Date.now() + 120000
     try {
       const hadCardToday = data.cards.some((c) => c.sent_on === ymd(today()) && c.counts_for_challenge)
       onBefore?.()
@@ -1787,8 +1820,6 @@ function CardSteps({ ctx, preset, occasion, onBefore, onLogged }: { ctx: Ctx; pr
         name: toBoth ? coupleName(person!, partner!) : name, relationship: rel, occasion: occ, note,
         contactId: person?.id, alsoIds: toBoth ? [partner!.id] : [],
       })
-      const quiet = occ === SYMPATHY
-      if (quiet) quietUntil = Date.now() + 120000
       await ctx.reload()
       const to = toBoth ? `${person!.first_name} & ${partner!.first_name}` : who
       toast(quiet
@@ -1797,6 +1828,7 @@ function CardSteps({ ctx, preset, occasion, onBefore, onLogged }: { ctx: Ctx; pr
       setName(preset ?? ''); setRel(''); setOcc(''); setOtherOn(false); setNote(''); setStep(start)
       onLogged?.({ counts: !r.repeat, firstToday: !r.repeat && !hadCardToday })
     } catch (err) {
+      if (quiet) quietUntil = quietBefore // nothing was logged, so nothing to be quiet about
       toast(`That didn't save: ${(err as Error).message}`)
     }
     setBusy(false)
