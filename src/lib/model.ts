@@ -166,27 +166,6 @@ export function nextDue(c: Contact, p: Profile | null): Date {
 
 const TIER_ORDER: Record<Tier, number> = { A: 0, B: 1, U: 1, C: 2, D: 2 }
 
-/** A repeatable random number source: the same seed gives the same list all day, a new day gives a new mix. */
-export function seeded(seed: string) {
-  let h = 2166136261
-  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619)
-  return () => {
-    h = Math.imul(h ^ (h >>> 15), 2246822507)
-    h = Math.imul(h ^ (h >>> 13), 3266489909)
-    h ^= h >>> 16
-    return (h >>> 0) / 4294967296
-  }
-}
-export function shuffled<T>(xs: T[], seed: string) {
-  const r = seeded(seed)
-  const a = [...xs]
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(r() * (i + 1))
-    ;[a[i], a[j]] = [a[j], a[i]]
-  }
-  return a
-}
-
 /** Each person's last one-on-one touch. Group emails and mailouts don't count: they're not "touching base". */
 export function lastPersonal(touches: Touch[]) {
   const m = new Map<string, string>()
@@ -204,29 +183,48 @@ export function coolness(c: Contact, p: Profile | null, last: Map<string, string
   return (daysBetween(parse(d), today()) + plusDays) / tierDays(p, c.tier)
 }
 
+/** Coolness at or above this is "severely cold": they outrank unfinished carryover on Today (Dec 10, 2026, provisional). */
+export const SEVERELY_COLD = 1.5
+
+export type Ranked = { c: Contact; cool: number; pastDays: number; due: boolean }
+
 /**
- * Who comes up next on Today. Only one-on-one touches move someone's next turn: a group email or
- * mailed newsletter counts toward their 36, but they still get their personal call, text or card on schedule.
- * Everyone due by the end of this week is in the running, A's and B's alike. The colder someone is, the more
- * likely they come up, but the picks and the order are shuffled each day so the list stays fresh.
- * If fewer than `want` are due, it fills with whoever is closest to due.
+ * Coldest first (Dec 10, 2026). The one order Today takes rotation people in, with no randomness anywhere:
+ * higher coolness first (today's exact ratio; never touched is exactly 1.5), then more days past their interval
+ * (never touched counts as 0 here, so at equal coolness someone with a real last touch goes first), then A before B,
+ * then name A to Z ignoring case, then id, so the same inputs always give the same list.
  */
-export function rotation(contacts: Contact[], p: Profile | null, touches: Touch[], touchedThisWeek: Set<string>, exclude: Set<string>, want: number, seed = '') {
+export function coldestFirst(a: Ranked, b: Ranked) {
+  const an = fullName(a.c).toLowerCase(), bn = fullName(b.c).toLowerCase()
+  return b.cool - a.cool || b.pastDays - a.pastDays || TIER_ORDER[a.c.tier] - TIER_ORDER[b.c.tier] ||
+    (an < bn ? -1 : an > bn ? 1 : 0) || (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0)
+}
+
+/**
+ * Everyone who could take a rotation spot on Today, coldest first. Only one-on-one touches move someone's next turn:
+ * a group email or mailed newsletter counts toward their 36, but they still get their personal call, text or card.
+ * Who is eligible is unchanged: due by the end of this week, not reached since Monday, not skipped to next week.
+ * `due` people come first; after them, whoever is closest to due (also coldest first), used only when too few are due.
+ */
+export function rankPool(contacts: Contact[], p: Profile | null, touches: Touch[], touchedThisWeek: Set<string>, exclude: Set<string>): Ranked[] {
   const last = lastPersonal(touches)
   const t = ymd(today())
   const left = Math.max(0, daysBetween(today(), addDays(weekStart(), 6)))
   const open = contacts.filter((c) => !exclude.has(c.id) && !touchedThisWeek.has(c.id) && (!c.skip_until || c.skip_until <= t))
-  const scored = open.map((c) => ({ c, s: coolness(c, p, last), due: coolness(c, p, last, left) >= 1 }))
-  const r = seeded(`${seed}|${t}|${exclude.size}`)
-  // Weighted shuffle: colder people get bigger weights, so they tend to come first without it being predictable.
-  const due = scored
-    .filter((x) => x.due)
-    .map((x) => ({ ...x, key: Math.pow(r(), 1 / Math.pow(Math.min(x.s, 4) + 0.25, 2)) }))
-    .sort((a, b) => b.key - a.key)
-    .map((x) => x.c)
-  if (due.length >= want) return due.slice(0, want)
-  const ahead = scored.filter((x) => !x.due).sort((a, b) => b.s - a.s).map((x) => x.c)
-  return [...due, ...ahead].slice(0, want)
+  const scored = open.map((c): Ranked => {
+    const d = last.get(c.id)
+    return { c, cool: coolness(c, p, last), pastDays: d ? daysBetween(parse(d), today()) - tierDays(p, c.tier) : 0, due: coolness(c, p, last, left) >= 1 }
+  })
+  return [...scored.filter((x) => x.due).sort(coldestFirst), ...scored.filter((x) => !x.due).sort(coldestFirst)]
+}
+
+/**
+ * Who comes up next on Today: the `want` coldest eligible people (see rankPool). Until Dec 10, 2026 this was a seeded
+ * weighted lottery, so a very cold person could lose the draw day after day; now the coldest always come first.
+ * If fewer than `want` are due, it fills with whoever is closest to due (unchanged).
+ */
+export function rotation(contacts: Contact[], p: Profile | null, touches: Touch[], touchedThisWeek: Set<string>, exclude: Set<string>, want: number) {
+  return rankPool(contacts, p, touches, touchedThisWeek, exclude).slice(0, Math.max(0, want)).map((x) => x.c)
 }
 
 export function duePool(contacts: Contact[], p: Profile | null, touchedThisWeek: Set<string>, exclude: Set<string>) {
