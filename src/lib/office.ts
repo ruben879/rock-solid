@@ -1,7 +1,11 @@
 // The office calendar for the Brokerage Hub: Google Calendar is the schedule, two Google Sheets are the details.
 // No imports: the server (api/office-events.ts) builds events with this, the app reads the same types.
 
-/** One event as the Calendar API returns it (singleEvents=true), trimmed to what we use. */
+/**
+ * One event as the Calendar API returns it (singleEvents=true), trimmed to what we use. Attendees are never requested.
+ * The description is never requested in the list either; since Dec 11, 2026 it is fetched only for an event that has
+ * already passed the office filter, only to find its meeting links, and it is never cached, logged or returned.
+ */
 export type CalEvent = {
   id: string
   summary?: string
@@ -93,6 +97,63 @@ export function matchScheduleRow(title: string, rows: Row[]): Row | null {
 
 const isLunch = (title: string) => /lunch\s*(&|and)\s*learn/i.test(title)
 
+// ---------- Privacy filter, default deny (Dec 11, 2026) ----------
+// An admin calendar event reaches Rock Solid's office calendar only if its title is recognizably an office event.
+// Everything else is left out, whoever put it on the admin calendar and however wide the sync window gets.
+// Patterns name office series, never generic words: "tour", "forms", "coaching", "meeting", "office" or "breakfast"
+// alone match nothing. An [Office] tag at either end of a title publishes a genuine one-off office event on purpose.
+
+/** Bumped whenever the rules change, so a cache saved under older rules is checked again before anyone sees it. */
+export const OFFICE_FILTER_VERSION = 1
+/** The office series. Case-insensitive, on the title with the tag taken off and spaces squeezed. */
+export const OFFICE_SERIES: RegExp[] = [
+  /^crr\b/i,                         // CRR as the opening word: CRR Sales Meeting, CRR Power Hour, CRR Tour of Homes...
+  /\bclear rock\b/i,                 // Clear Rock anywhere
+  /\bfoundation group coaching\b/i,
+  /\bpartner agent\b/i,
+]
+const TAG_START = /^\[office\]\s*/i, TAG_END = /\s*\[office\]$/i
+
+/**
+ * The title to show if this is an office event, or null to leave it out. The [Office] tag is taken off the shown title.
+ * Anything odd (no title, blank, not text) is left out, never published on the benefit of the doubt.
+ */
+export function officeTitle(raw: unknown): string | null {
+  try {
+    if (typeof raw !== 'string') return null
+    let t = raw.replace(/\s+/g, ' ').trim(), tagged = false
+    if (TAG_START.test(t)) { t = t.replace(TAG_START, ''); tagged = true }
+    if (TAG_END.test(t)) { t = t.replace(TAG_END, ''); tagged = true }
+    t = t.trim()
+    if (!t) return null
+    return tagged || OFFICE_SERIES.some((r) => r.test(t)) ? t : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Splits what the calendar sent into office events and a count of the rest. Only the count is kept. Titles are left as
+ * they came (the builder checks them again and takes the [Office] tag off for display).
+ */
+export function filterOfficeEvents(events: unknown[]): { events: CalEvent[]; skipped: number } {
+  const out: CalEvent[] = []
+  let skipped = 0
+  for (const e of events) {
+    const ok = !!e && typeof (e as CalEvent).id === 'string' && officeTitle((e as CalEvent).summary) !== null
+    if (ok) out.push(e as CalEvent)
+    else skipped++
+  }
+  return { events: out, skipped }
+}
+
+/** A cached office calendar, checked again if it was saved under older rules (or before there were any). */
+export function publishable(payload: { filter?: number; events?: OfficeEvent[] } | null | undefined): OfficeEvent[] {
+  const events = payload?.events ?? []
+  if (payload?.filter === OFFICE_FILTER_VERSION) return events
+  return events.flatMap((e) => { const t = officeTitle(e?.title); return t ? [{ ...e, title: t }] : [] })
+}
+
 /** Calendar events + the two sheets → what the hub shows. Cancelled events are dropped; the calendar decides what exists. */
 export function buildOfficeEvents(events: CalEvent[], scheduleValues: unknown[][], lunchValues: unknown[][]): OfficeEvent[] {
   const byDay = (rows: Row[]) => {
@@ -101,8 +162,9 @@ export function buildOfficeEvents(events: CalEvent[], scheduleValues: unknown[][
     return m
   }
   const schedule = byDay(sheetRows(scheduleValues)), lunch = byDay(sheetRows(lunchValues))
-  return events.filter((e) => e.status !== 'cancelled' && e.start && (e.start.dateTime || e.start.date)).map((e) => {
-    const title = clean(e.summary) || 'Office event'
+  // The privacy filter runs here too, so nothing that skips it can ever be built into an office event.
+  return events.filter((e) => e.status !== 'cancelled' && e.start && (e.start.dateTime || e.start.date) && officeTitle(e.summary)).map((e) => {
+    const title = officeTitle(e.summary) as string
     const day = eventDay(e)
     let row: Row | null = null, from: OfficeEvent['detailFrom'] = null
     if (isLunch(title)) { row = lunch.get(day)?.find((r) => r.presenter || r.company || r.topic) ?? null; if (row) from = 'lunch' }
