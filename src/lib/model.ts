@@ -80,6 +80,8 @@ export interface Contact {
   temperature?: 'A' | 'B' | 'watch' | null
   stage?: 'cold' | 'warm' | 'talking' | 'meeting' | 'joined' | 'nofit' | null
   stage_on?: string | null
+  /** Frequency dial (Dec 30, 2026): -2 Much less, -1 Less, 0 Standard, 1 More, 2 Much more. Missing means Standard. */
+  touch_dial?: number | null
   meeting_on?: string | null
   joined_on?: string | null
   source: string | null
@@ -158,10 +160,39 @@ export function tierDays(p: Profile | null, t: Tier) {
   return (p?.tier_days?.[t] ?? DEFAULT_TIER_DAYS[t]) || DEFAULT_TIER_DAYS[t]
 }
 
-/** When this contact next comes up. Never-touched contacts are due now. */
+// ---------- Frequency dial (Dec 30, 2026) ----------
+export type Dial = -2 | -1 | 0 | 1 | 2
+/** The five stops, left to right. `x` scales the person's tier interval: Much less waits twice as long, Much more half as long. */
+export const DIAL_STOPS: { v: Dial; label: string; x: number }[] = [
+  { v: -2, label: 'Much less', x: 2 },
+  { v: -1, label: 'Less', x: 1.5 },
+  { v: 0, label: 'Standard', x: 1 },
+  { v: 1, label: 'More', x: 0.75 },
+  { v: 2, label: 'Much more', x: 0.5 },
+]
+/** Where this person's dial sits. Never touched (or anything unexpected) is Standard, so they behave exactly as before. */
+export function dialOf(c: Pick<Contact, 'touch_dial'>): Dial {
+  const v = Number(c.touch_dial)
+  return (Number.isInteger(v) && v >= -2 && v <= 2 ? v : 0) as Dial
+}
+export const dialFactor = (c: Pick<Contact, 'touch_dial'>) => DIAL_STOPS.find((s) => s.v === dialOf(c))!.x
+/**
+ * Days between this person's cadence touches: their tier's interval times their dial. This is the one number
+ * next due, coldness and coldest-first all run on. Changing tier keeps the dial; the dial scales the current tier.
+ */
+export function intervalDays(c: Pick<Contact, 'tier' | 'touch_dial'>, p: Profile | null) {
+  return tierDays(p, c.tier) * dialFactor(c)
+}
+/** "About every 20 days · about 18 touches a year" for a given interval. */
+export function intervalWords(days: number) {
+  const every = Math.max(1, Math.round(days)), year = Math.round(365 / days)
+  return `About every ${every} ${every === 1 ? 'day' : 'days'} · about ${year} ${year === 1 ? 'touch' : 'touches'} a year`
+}
+
+/** When this contact next comes up. Never-touched contacts are due now. The interval includes their dial, rounded to whole days. */
 export function nextDue(c: Contact, p: Profile | null): Date {
   if (!c.last_touch_on) return parse(c.added_on)
-  return addDays(parse(c.last_touch_on), tierDays(p, c.tier))
+  return addDays(parse(c.last_touch_on), Math.round(intervalDays(c, p)))
 }
 
 const TIER_ORDER: Record<Tier, number> = { A: 0, B: 1, U: 1, C: 2, D: 2 }
@@ -174,13 +205,14 @@ export function lastPersonal(touches: Touch[]) {
 }
 
 /**
- * How "cold" someone is: time since their last one-on-one touch compared with how often their tier should hear from you.
+ * How "cold" someone is: time since their last one-on-one touch compared with how often they should hear from you
+ * (their tier's interval times their frequency dial).
  * 1 = right on time, 2 = twice as long as it should be. Never touched counts as 1.5.
  */
 export function coolness(c: Contact, p: Profile | null, last: Map<string, string>, plusDays = 0) {
   const d = last.get(c.id)
   if (!d) return 1.5
-  return (daysBetween(parse(d), today()) + plusDays) / tierDays(p, c.tier)
+  return (daysBetween(parse(d), today()) + plusDays) / intervalDays(c, p)
 }
 
 /** Coolness at or above this is "severely cold": they outrank unfinished carryover on Today (Dec 10, 2026, provisional). */
@@ -213,7 +245,7 @@ export function rankPool(contacts: Contact[], p: Profile | null, touches: Touch[
   const open = contacts.filter((c) => !exclude.has(c.id) && !touchedThisWeek.has(c.id) && (!c.skip_until || c.skip_until <= t))
   const scored = open.map((c): Ranked => {
     const d = last.get(c.id)
-    return { c, cool: coolness(c, p, last), pastDays: d ? daysBetween(parse(d), today()) - tierDays(p, c.tier) : 0, due: coolness(c, p, last, left) >= 1 }
+    return { c, cool: coolness(c, p, last), pastDays: d ? daysBetween(parse(d), today()) - intervalDays(c, p) : 0, due: coolness(c, p, last, left) >= 1 }
   })
   return [...scored.filter((x) => x.due).sort(coldestFirst), ...scored.filter((x) => !x.due).sort(coldestFirst)]
 }
@@ -323,7 +355,7 @@ export function heat(c: Contact, byContact: Map<string, string[]>, goal: number,
   const n = score(c, byContact)
   const age = daysBetween(parse(c.added_on), today())
   if (age < 30 && n === 0) return 'new'
-  const every = days[c.tier] || DEFAULT_TIER_DAYS[c.tier]
+  const every = (days[c.tier] || DEFAULT_TIER_DAYS[c.tier]) * dialFactor(c)
   const lastSeen = (byContact.get(c.id) ?? []).reduce((m, d) => (d > m ? d : m), c.last_touch_on ?? '')
   const since = daysBetween(parse(lastSeen || c.added_on), today())
   if (since > every * 2) return 'cold'
@@ -341,7 +373,7 @@ export function heat(c: Contact, byContact: Map<string, string[]>, goal: number,
 export function signal(c: Contact, byContact: Map<string, string[]>, days: Record<Tier, number> = DEFAULT_TIER_DAYS): number {
   const lastSeen = (byContact.get(c.id) ?? []).reduce((m, d) => (d > m ? d : m), '')
   if (!lastSeen) return 0
-  const every = days[c.tier] || DEFAULT_TIER_DAYS[c.tier]
+  const every = (days[c.tier] || DEFAULT_TIER_DAYS[c.tier]) * dialFactor(c)
   const r = daysBetween(parse(lastSeen), today()) / every
   return r <= 0.35 ? 5 : r <= 0.7 ? 4 : r <= 1 ? 3 : r <= 1.5 ? 2 : 1
 }

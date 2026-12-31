@@ -1138,3 +1138,38 @@ ul.fudue .fu-done { flex: none; display: inline-flex; align-items: center; gap: 
 .newconfirm { display: flex; flex-wrap: wrap; gap: 8px; }
 .newconfirm .btn { min-height: 44px; }
 .toast-err { background: var(--bad); color: #fff; }
+
+/* ---------- Frequency dial on the person card (Dec 30, 2026) ----------
+   A sideways thumbwheel: a knurled cylinder (vertical axis) riding in a recessed track with five detents.
+   The ridges slide as it moves so it reads as turning; it springs onto a stop when let go. */
+.fdial { background: var(--bg); border-radius: 14px; padding: 12px 14px 10px; margin: 8px 0 4px; -webkit-user-select: none; user-select: none; }
+.fd-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; color: var(--muted); }
+.fd-head b { color: var(--ink); font-weight: 600; font-size: 15px; }
+.fd-track { position: relative; height: 58px; margin: 10px 6px 0; border-radius: 999px; touch-action: none; cursor: grab;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ink) 16%, var(--surface)) 0%, var(--surface) 58%, color-mix(in srgb, var(--ink) 7%, var(--surface)) 100%);
+  box-shadow: inset 0 4px 7px rgb(0 0 0 / .24), inset 0 -1px 1px rgb(255 255 255 / .5), 0 1px 0 rgb(255 255 255 / .6); }
+.fd-track.live { cursor: grabbing; }
+.fd-tick { position: absolute; top: 50%; width: 3px; height: 16px; margin: -8px 0 0 -1.5px; border-radius: 2px; background: color-mix(in srgb, var(--ink) 24%, transparent); transition: background .15s; }
+.fd-tick.on { background: var(--gold); }
+.fd-knob { position: absolute; top: 50%; width: 76px; height: 48px; margin: -24px 0 0 -38px; border-radius: 12px; outline-offset: 4px;
+  background:
+    linear-gradient(90deg, rgb(0 0 0 / .55) 0%, rgb(0 0 0 / .12) 22%, rgb(255 255 255 / .38) 48%, rgb(255 255 255 / .1) 60%, rgb(0 0 0 / .14) 78%, rgb(0 0 0 / .6) 100%),
+    linear-gradient(180deg, rgb(255 255 255 / .22), rgb(255 255 255 / 0) 40%, rgb(0 0 0 / .25)),
+    repeating-linear-gradient(90deg, #355d9e 0 3px, #1b3462 3px 6px);
+  background-position: 0 0, 0 0, var(--turn, 0) 0;
+  box-shadow: 0 8px 12px -2px rgb(0 0 0 / .35), 0 2px 3px rgb(0 0 0 / .3), inset 0 1px 0 rgb(255 255 255 / .35), inset 0 -2px 3px rgb(0 0 0 / .35);
+  transition: left .26s cubic-bezier(.3, 1.6, .5, 1), background-position .26s cubic-bezier(.3, 1.6, .5, 1); }
+.fd-track.live .fd-knob { transition: none; }
+.fd-mark { position: absolute; left: 50%; top: 7px; bottom: 7px; width: 4px; margin-left: -2px; border-radius: 2px; background: var(--gold); box-shadow: 0 0 0 1px rgb(0 0 0 / .25), 0 0 6px rgb(201 162 74 / .6); }
+.fd-knob.bump0 { animation: fd-bump0 .17s ease-out; } .fd-knob.bump1 { animation: fd-bump1 .17s ease-out; }
+@keyframes fd-bump0 { 40% { transform: scale(1.07, .95); } }
+@keyframes fd-bump1 { 40% { transform: scale(1.07, .95); } }
+.fd-labels { position: relative; height: 38px; margin: 6px 6px 0; }
+.fd-labels button { position: absolute; top: 0; transform: translateX(-50%); max-width: 21%; border: 0; background: none; padding: 2px 0; font: inherit; font-size: 12.5px; line-height: 1.15; color: var(--muted); text-align: center; cursor: pointer; }
+.fd-labels button.on { color: var(--ink); font-weight: 600; }
+.fd-labels button:disabled { cursor: default; }
+.fd-say { margin: 4px 0 0; font-size: 14.5px; font-weight: 600; text-align: center; text-wrap: balance; }
+.fd-say span { white-space: nowrap; }
+.fd-note { margin: 2px 0 0; font-size: 13px; color: var(--muted); text-align: center; }
+.fdial.ro .fd-track { cursor: default; }
+@media (prefers-reduced-motion: reduce) { .fd-knob, .fd-knob.bump0, .fd-knob.bump1 { animation: none; transition: none; } }
