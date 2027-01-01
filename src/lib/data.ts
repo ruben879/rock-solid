@@ -309,6 +309,15 @@ export async function setOccasionPlan(c: Contact, occ: Occasion, plan: BirthdayP
   const { error } = await supabase.from('contacts').update({ [col]: plan }).eq('id', c.id)
   if (error) throw new Error(/_plan/.test(error.message) ? `These choices need the ${occ === 'birthday' ? '0014' : '0015'} SQL run in Supabase first.` : error.message)
 }
+/**
+ * Frequency dial (Dec 30, 2026): save where this person's dial sits, on their contact record in Supabase, so the
+ * setting follows them across phone and desktop. Never device-local. Online only, like the occasion choices.
+ */
+export async function setTouchDial(c: Pick<Contact, 'id'>, dial: number) {
+  needOnline()
+  const { error } = await supabase.from('contacts').update({ touch_dial: dial }).eq('id', c.id)
+  if (error) throw new Error(/touch_dial/.test(error.message) ? 'The frequency dial needs the 0026 SQL run in Supabase first.' : error.message)
+}
 /** Link two people as spouses or partners (both ways), or unlink. Anyone they were linked to before is let go. */
 export async function setPartner(me: Profile, a: Contact, b: Contact | null, all: Contact[]) {
   const ops: Parameters<typeof exec>[1] = []

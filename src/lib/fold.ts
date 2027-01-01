@@ -30,3 +30,10 @@ export function notesPreview(notes: string | null | undefined, max = PREVIEW_MAX
   const word = space >= max / 2 ? cut.slice(0, space) : cut
   return `${word.replace(/[\s,;:.\-–]+$/, '')}…`
 }
+
+// ---------- The frequency dial's "How often" section (Jan 1, 2027) ----------
+// Unlike the sections above, this one is remembered per person, on this device only: a view preference, never a
+// database field, and it never touches the dial's stored value. Open unless folded on this device.
+export const dialFoldKey = (contactId: string) => `rs-fold-dial-${contactId}`
+export const isDialOpen = (store: Storage, contactId: string) => store.get<boolean>(dialFoldKey(contactId), true) !== false
+export const setDialOpen = (store: Storage, contactId: string, open: boolean) => store.set(dialFoldKey(contactId), open)
