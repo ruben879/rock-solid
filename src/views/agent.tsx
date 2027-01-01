@@ -4,7 +4,7 @@ import { addDays, daysBetween, fmt, monthStart, parse, today, weekStart, ymd } f
 import type { BdayEntry, BirthdayPlan, Occasion, Brokerage, Card, Contact, Heat, Profile, Tier, Touch, TouchKind } from '../lib/model'
 import { doneOnToday, newDayIds } from '../lib/todayQueue'
 import type { SpouseEcho } from '../lib/offline'
-import { isFoldOpen, setFoldOpen, notesPreview, NO_NOTES, type FoldSection } from '../lib/fold'
+import { isFoldOpen, setFoldOpen, isDialOpen, setDialOpen, notesPreview, NO_NOTES, type FoldSection } from '../lib/fold'
 import { dueContactIds, dueFor, openFor, openOn, type FollowUp } from '../lib/followUps'
 import { heldStoreKey, heldVerdict, holdOnQuiet, readHeld } from '../lib/celebrate'
 import {
@@ -1284,6 +1284,9 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
   const toast = useToast()
   const [noteOn, setNoteOn] = useState<{ t: Touch; fresh?: boolean } | null>(null)
   const [info, setInfo] = useState<Touch | null>(null)
+  // Jan 1, 2027: the How often section folds per person, remembered on this device only (never on the record).
+  const [dialOpen, setDialOpenState] = useState(() => isDialOpen(store, c.id))
+  useEffect(() => { setDialOpenState(isDialOpen(store, c.id)) }, [c.id]) // a sheet reused for another person reads that person's own state
   const [bdPick, setBdPick] = useState<Occasion | null>(null)
   const [toRecruit, setToRecruit] = useState(false)
   // The phone keeps about a year. Older touches with this person load from the server when you open them.
@@ -1358,6 +1361,7 @@ function PersonSheet({ ctx, c, onClose, onEdit }: { ctx: Ctx; c: Contact; onClos
       ))}
       <PersonGauge ctx={ctx} c={live} />
       <FreqDial value={dialOf(live)} tierEvery={tierDays(ctx.agent, live.tier)} readOnly={ctx.readOnly}
+        open={dialOpen} onToggle={() => { setDialOpenState(!dialOpen); setDialOpen(store, live.id, !dialOpen) }}
         onChange={async (v) => { try { await api.setTouchDial(live, v); await ctx.reload() } catch (e) { toast(`That didn't save: ${(e as Error).message}`); throw e } }} />
       {!ctx.readOnly && <div className="qlabel quiet">{live.phone ? 'Already reached out? Record it:' : 'Record a touch:'}</div>}
       {!ctx.readOnly && (
